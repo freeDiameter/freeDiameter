@@ -23,10 +23,16 @@ static struct dict_object *user_name_avp;
 static struct dict_object *eap_payload_avp;
 static struct dict_object *result_code_avp;
 
+enum exchange_case {
+	EXCHANGE_VALID,
+	EXCHANGE_PADDED,
+	EXCHANGE_BAD_PASSWORD
+};
+
 struct exchange {
 	unsigned char *session_id;
 	size_t session_id_len;
-	int expect_success;
+	enum exchange_case test_case;
 	int challenge_received;
 };
 
@@ -71,7 +77,7 @@ static int add_common_request_avps(struct msg *msg)
 }
 
 static void exchange_answer(void *data, struct msg **message);
-static int start_exchange(int expect_success, const char *suffix);
+static int start_exchange(enum exchange_case test_case, const char *suffix);
 
 static int send_response(struct exchange *exchange, const unsigned char *payload,
 		size_t payload_len)
@@ -131,7 +137,7 @@ static void finish_exchange(struct exchange *exchange, int passed)
 		LOG_N("DIAMEAP_EXCHANGE_PASS rejected-bad-password");
 	else
 		LOG_E("DIAMEAP_EXCHANGE_FAIL expected %s authentication",
-				exchange->expect_success ? "successful" : "rejected");
+				exchange->test_case != EXCHANGE_BAD_PASSWORD ? "successful" : "rejected");
 	free(exchange->session_id);
 	free(exchange);
 }
@@ -158,7 +164,7 @@ static void exchange_answer(void *data, struct msg **message)
 		unsigned char response[22];
 		unsigned char digest_input[1 + sizeof("incorrect-password") - 1 + 16];
 		unsigned char digest[16];
-		const char *password = exchange->expect_success
+		const char *password = exchange->test_case != EXCHANGE_BAD_PASSWORD
 				? TEST_PASSWORD : "incorrect-password";
 		size_t password_len = strlen(password);
 
@@ -188,9 +194,9 @@ static void exchange_answer(void *data, struct msg **message)
 	}
 
 	if (!exchange->challenge_received
-			|| result != (exchange->expect_success ? 2001 : 4001)
+			|| result != (exchange->test_case != EXCHANGE_BAD_PASSWORD ? 2001 : 4001)
 			|| payload_len != 4
-			|| payload[0] != (exchange->expect_success ? 3 : 4)
+			|| payload[0] != (exchange->test_case != EXCHANGE_BAD_PASSWORD ? 3 : 4)
 			|| payload[2] != 0 || payload[3] != 4)
 		goto done;
 	passed = 1;
@@ -198,28 +204,33 @@ static void exchange_answer(void *data, struct msg **message)
 done:
 	fd_msg_free(*message);
 	*message = NULL;
-	if (passed && exchange->expect_success) {
-		LOG_N("DIAMEAP_EXCHANGE_PASS success");
+	if (passed && exchange->test_case != EXCHANGE_BAD_PASSWORD) {
+		enum exchange_case next = exchange->test_case + 1;
+		const char *label = exchange->test_case == EXCHANGE_VALID ? "success"
+				: "padded";
+		LOG_N("DIAMEAP_EXCHANGE_PASS %s", label);
 		free(exchange->session_id);
 		free(exchange);
-		if (start_exchange(0, "diameap-exchange-reject"))
-			LOG_E("DIAMEAP_EXCHANGE_FAIL could not start rejection exchange");
+		if (start_exchange(next, "diameap-exchange-next"))
+			LOG_E("DIAMEAP_EXCHANGE_FAIL could not start next exchange");
 		return;
 	}
 	finish_exchange(exchange, passed);
 }
 
-static int start_exchange(int expect_success, const char *suffix)
+static int start_exchange(enum exchange_case test_case, const char *suffix)
 {
 	struct exchange *exchange = calloc(1, sizeof(*exchange));
 	struct msg *request = NULL;
 	struct avp *session = NULL;
 	struct avp_hdr *header = NULL;
-	unsigned char identity[5 + sizeof(TEST_USERNAME) - 1];
+	unsigned char *identity = NULL;
+	size_t identity_len = 5 + sizeof(TEST_USERNAME) - 1;
+	size_t payload_len = test_case == EXCHANGE_PADDED ? 1025 : identity_len;
 
 	if (!exchange)
 		return ENOMEM;
-	exchange->expect_success = expect_success;
+	exchange->test_case = test_case;
 	if (fd_msg_new(diameap_request, MSGFL_ALLOC_ETEID, &request)
 			|| fd_msg_new_session(request, (os0_t)suffix, strlen(suffix))
 			|| fd_msg_search_avp(request, session_id_avp, &session)
@@ -236,20 +247,26 @@ static int start_exchange(int expect_success, const char *suffix)
 					(const unsigned char *)TEST_USERNAME,
 					sizeof(TEST_USERNAME) - 1))
 		goto error;
+	identity = malloc(payload_len);
+	if (!identity)
+		goto error;
+	memset(identity, 'A', payload_len);
 	identity[0] = 2;
 	identity[1] = 1;
 	identity[2] = 0;
-	identity[3] = sizeof(identity);
+	identity[3] = identity_len;
 	identity[4] = 1;
 	memcpy(identity + 5, TEST_USERNAME, sizeof(TEST_USERNAME) - 1);
-	if (add_octets(request, eap_payload_avp, identity, sizeof(identity))
+	if (add_octets(request, eap_payload_avp, identity, payload_len)
 			|| fd_msg_send(&request, exchange_answer, exchange))
 		goto error;
+	free(identity);
 	return 0;
 
 error:
 	if (request)
 		fd_msg_free(request);
+	free(identity);
 	free(exchange->session_id);
 	free(exchange);
 	return EINVAL;
@@ -257,7 +274,7 @@ error:
 
 static void begin_exchanges(void)
 {
-	if (start_exchange(1, "diameap-exchange-success"))
+	if (start_exchange(EXCHANGE_VALID, "diameap-exchange-success"))
 		LOG_E("DIAMEAP_EXCHANGE_FAIL could not start success exchange");
 }
 

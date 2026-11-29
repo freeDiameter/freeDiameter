@@ -377,6 +377,10 @@ static int diameap_parse_eap_resp(struct eap_state_machine * eap_sm,
 		return 0;
 	}
 
+	/* RFC 3748: ignore octets outside the EAP Length field. */
+	eappacket->length = length;
+	eappacket->ulength = length;
+
 	eap_code code;
 	CHECK_FCT(diameap_eap_get_code(eappacket,&code));
 	if (code == EAP_REQUEST || code == EAP_SUCCESS || code == EAP_FAILURE)

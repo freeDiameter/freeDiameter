@@ -57,13 +57,15 @@ def scenario(peers):
             in peers.text(0)[offset:]
             else None
         ),
-        "successful and rejected EAP-MD5 exchanges",
+        "valid, padded, and rejected EAP-MD5 exchanges",
         timeout=30,
     )
     if outcome != "DIAMEAP_EXCHANGE_PASS rejected-bad-password":
         raise AssertionError(peers.text(0)[offset:])
     if "DIAMEAP_EXCHANGE_PASS success" not in peers.text(0)[offset:]:
         raise AssertionError("the valid EAP-MD5 exchange did not complete")
+    if "DIAMEAP_EXCHANGE_PASS padded" not in peers.text(0)[offset:]:
+        raise AssertionError("the padded EAP exchange did not complete")
 
 
 if __name__ == "__main__":
