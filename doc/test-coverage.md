@@ -39,8 +39,10 @@ database; see [tests/CMakeLists.txt](../tests/CMakeLists.txt) and
 
 The optional `test_diameap_exchange` uses a disposable MariaDB fixture and
 local Diameter peers to test EAP-MD5 success and failure, including an Identity
-response with a payload longer than its EAP Length field. See
-[database tests](../tests/README.database) for prerequisites.
+response with a payload longer than its EAP Length field and a truncated
+EAP-MD5 response. See [database tests](../tests/README.database) for
+prerequisites; memory-safety regressions are only detected in a build with
+AddressSanitizer.
 
 ## Opt-in multi-peer plan
 

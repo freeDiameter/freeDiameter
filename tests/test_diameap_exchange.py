@@ -64,8 +64,9 @@ def scenario(peers):
         raise AssertionError(peers.text(0)[offset:])
     if "DIAMEAP_EXCHANGE_PASS success" not in peers.text(0)[offset:]:
         raise AssertionError("the valid EAP-MD5 exchange did not complete")
-    if "DIAMEAP_EXCHANGE_PASS padded" not in peers.text(0)[offset:]:
-        raise AssertionError("the padded EAP exchange did not complete")
+    for label in ("padded", "short-md5"):
+        if "DIAMEAP_EXCHANGE_PASS " + label not in peers.text(0)[offset:]:
+            raise AssertionError("the %s EAP exchange did not complete" % label)
 
 
 if __name__ == "__main__":

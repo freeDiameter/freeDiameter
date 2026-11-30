@@ -26,6 +26,7 @@ static struct dict_object *result_code_avp;
 enum exchange_case {
 	EXCHANGE_VALID,
 	EXCHANGE_PADDED,
+	EXCHANGE_SHORT_MD5,
 	EXCHANGE_BAD_PASSWORD
 };
 
@@ -156,8 +157,17 @@ static void exchange_answer(void *data, struct msg **message)
 			|| fd_msg_avp_hdr(session, &session_header)
 			|| session_header->avp_value->os.len != exchange->session_id_len
 			|| memcmp(session_header->avp_value->os.data, exchange->session_id,
-					exchange->session_id_len)
-			|| answer_values(*message, &result, &payload, &payload_len))
+					exchange->session_id_len))
+		goto done;
+
+	/* Any answer to the truncated response shows the server survived it. */
+	if (exchange->test_case == EXCHANGE_SHORT_MD5
+			&& exchange->challenge_received) {
+		passed = 1;
+		goto done;
+	}
+
+	if (answer_values(*message, &result, &payload, &payload_len))
 		goto done;
 
 	if (result == 1001) {
@@ -177,7 +187,8 @@ static void exchange_answer(void *data, struct msg **message)
 		response[0] = 2;
 		response[1] = payload[1];
 		response[2] = 0;
-		response[3] = sizeof(response);
+		response[3] = exchange->test_case == EXCHANGE_SHORT_MD5
+				? 6 : sizeof(response);
 		response[4] = 4;
 		response[5] = 16;
 		digest_input[0] = payload[1];
@@ -188,7 +199,9 @@ static void exchange_answer(void *data, struct msg **message)
 		memcpy(response + 6, digest, sizeof(digest));
 		fd_msg_free(*message);
 		*message = NULL;
-		if (send_response(exchange, response, sizeof(response)))
+		/* An EAP-MD5 response must carry a 16-byte value after Value-Size. */
+		if (send_response(exchange, response,
+				exchange->test_case == EXCHANGE_SHORT_MD5 ? 6 : sizeof(response)))
 			finish_exchange(exchange, 0);
 		return;
 	}
@@ -207,7 +220,8 @@ done:
 	if (passed && exchange->test_case != EXCHANGE_BAD_PASSWORD) {
 		enum exchange_case next = exchange->test_case + 1;
 		const char *label = exchange->test_case == EXCHANGE_VALID ? "success"
-				: "padded";
+				: exchange->test_case == EXCHANGE_PADDED ? "padded"
+				: "short-md5";
 		LOG_N("DIAMEAP_EXCHANGE_PASS %s", label);
 		free(exchange->session_id);
 		free(exchange);

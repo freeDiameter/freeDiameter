@@ -144,7 +144,8 @@ boolean eap_md5_check(struct eap_state_machine *smd, struct eap_packet *eapRespD
 	{
 		u16 length;
 		CHECK_FCT(diameap_eap_get_length(eapRespData,&length));
-		if ((int) length < 6)
+		/* Header, Type, Value-Size and the CHALLENGE_LEN-byte response value */
+		if ((int) length < 6 + CHALLENGE_LEN)
 		{
 			TRACE_DEBUG(INFO,"%s[EAP MD5 plugin] Incorrect EAP packet received (length = %d ).",DIAMEAP_EXTENSION,length);
 			return FALSE;
