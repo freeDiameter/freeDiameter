@@ -106,7 +106,18 @@ static int shutdown_requested;
 static void *shutdown_timeout_report(void *arg)
 {
 	const char *message = arg;
-	(void)write(STDERR_FILENO, message, strlen(message));
+	size_t remaining = strlen(message);
+
+	while (remaining) {
+		ssize_t written = write(STDERR_FILENO, message, remaining);
+		if (written < 0 && errno == EINTR)
+			continue;
+		/* Reporting is best effort; the watchdog must still force exit. */
+		if (written <= 0)
+			break;
+		message += written;
+		remaining -= written;
+	}
 	return NULL;
 }
 
