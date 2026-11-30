@@ -12,6 +12,7 @@ unless explicitly enabled.
 
 | Test | Main coverage |
 | --- | --- |
+| `test_find_modules` | PostgreSQL and Gcrypt CMake find modules: cached results, quiet output, and required missing dependencies. |
 | `testsctp` | SCTP socket operations and message streams; it does no SCTP work when built with `DISABLE_SCTP`. |
 | `testostr` | Octet-string hashing and Diameter identity operations. |
 | `testfifo` | FIFO operations, timeouts, concurrent access, cancellation, thresholds, and queue limits, including waking blocked producers when limits change. |

@@ -1,6 +1,11 @@
 # Test directory
 PROJECT("freeDiameter tests" C)
 
+ADD_TEST(NAME test_find_modules COMMAND ${CMAKE_COMMAND}
+	-DMODULE_PATH=${CMAKE_SOURCE_DIR}/cmake/Modules
+	-DEMPTY_ROOT=${CMAKE_CURRENT_BINARY_DIR}/find_modules_empty
+	-P ${CMAKE_CURRENT_SOURCE_DIR}/test_find_modules.cmake)
+
 # give the possibility to configure the timeout duration for the tests
 OPTION(TEST_TIMEOUT "Timeout for the tests, in seconds (default: 120)?")
 IF(TEST_TIMEOUT)
