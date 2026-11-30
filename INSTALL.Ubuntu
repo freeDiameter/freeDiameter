@@ -12,10 +12,10 @@ dependencies include `libpq-dev` for `app_acct`, MySQL development files for
 `app_sip` and `app_diameap`, `libxml2-dev` for `dict_legacy_xml`, and
 `python3-dev` plus `swig` for `dbg_interactive`.
 
-Debian packaging metadata and rules are in `contrib/debian`. The checked-in
-Debian changelog currently identifies the source package as 2.0.0, while the
-CMake project version is 1.6.1. This metadata difference is not reconciled by
-these instructions; no successful build of a 2.0.0 package is asserted.
-Review the current packaging files and build environment before producing or
-installing packages. Do not rely on old repository, debhelper, or package
-installation commands from prior versions of this file.
+Debian packaging metadata and rules are in `contrib/debian`. A binary package
+build of 2.0.0 succeeded in an Ubuntu 24.04 amd64 container, with compiler
+and package metadata warnings. The package rules disable tests; the resulting
+packages were not installed or runtime-tested. Review the current packaging
+files and build environment before producing or installing packages. Do not
+rely on old repository, debhelper, or package installation commands from
+prior versions of this file.

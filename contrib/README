@@ -9,8 +9,10 @@ part of the core freeDiameter runtime unless explicitly built or loaded.
   including disposable database fixtures. It requires network access and the
   documented container setup; database fixtures are for tests only.
 - [`debian/`](./debian/): Debian/Ubuntu package definitions. The changelog is
-  prepared for `2.0.0 UNRELEASED`. A full binary package build succeeded at
-  `1.6.1` before the version bump; a full build at `2.0.0` has not yet been run.
+  prepared for `2.0.0 UNRELEASED`. A full binary package build succeeded on
+  Ubuntu 24.04 amd64 in a container, with compiler and package metadata
+  warnings. Tests were disabled by the package rules; the packages were not
+  installed or runtime-tested.
 - [`PKI/`](./PKI/): test certificate-authority scripts with refreshed OpenSSL
   settings. These are for test deployments only, not production PKI.
 - [`app_acct_tools/`](./app_acct_tools/): PHP/PostgreSQL helpers for processing

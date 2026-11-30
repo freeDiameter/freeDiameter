@@ -1,9 +1,74 @@
 freediameter (2.0.0) UNRELEASED; urgency=low
 
+  * Upgrade notes:
+    - The library API/SONAME version changed from 7 to 13. Applications and
+      extensions linked against the old libraries require matching old
+      libraries or a rebuild against the new libraries.
+    - Grouped AVP parsing now limits nesting depth to prevent stack exhaustion.
+    - Building requires Bison 3.0 or later.
+  * Security and robustness:
+    - Fix SQL injection and a heap overflow in DiamEAP user lookup, and a
+      SIP-AOR authorization bypass in app_sip.
+    - Fix buffer overflows and malformed input handling in the RADIUS gateway,
+      app_sip, and DiamEAP, including EAP-TLS and EAP-MD5 responses.
+    - Fix use-after-free bugs, memory leaks, TLS shutdown races, peer event
+      queue teardown, and transient server accept error handling.
+  * Transport and peers:
+    - Add experimental DTLS over SCTP, disabled by default and currently
+      limited to Linux with the required GnuTLS and SCTP support. DTLS/SCTP
+      rejects messages larger than the negotiated data MTU.
+    - Add opt-in secure DNS peer discovery through configuration, the
+      discovery API, and the rt_discover routing extension. DNS records alone
+      do not authorize peers.
+    - Add per-peer source binding and private listeners.
+    - Improve graceful shutdown and bound daemon teardown with a forced-exit
+      watchdog; delivery is not guaranteed during shutdown.
+  * Extensions, build, and documentation:
+    - Add dict_rfc7944 for the Diameter Routing Message Priority AVP.
+    - Port dbg_interactive to Python 3 and update its example.
+    - Expand CI, AddressSanitizer, multi-peer and optional database and
+      container-based integration testing.
+    - Refresh configuration samples, installation guides, extension and
+      operations documentation, and document RFC 6733 compatibility limits.
+    - Refresh contributed assets and remove obsolete material.
   * Refresh package metadata and build only the extensions shipped in binary
     packages.
+  * Thanks to TristanInSec, MahdiHamidpour, Arda Boğa, entropy1337,
+    TheHackyDog, tobybear, networkmaniac, DimitriPapadopoulos, vanrein,
+    0-wiz-0, and the Deus Rex research team at Cyrex for their contributions,
+    reports, and discussions related to this release.
+  * Thanks also to everyone who helped with GitHub issues and pull requests,
+    including atari83, kamilnerSSL, lukem, and velichkov.
 
- -- Copilot <223556219+Copilot@users.noreply.github.com>  Fri, 27 Nov 2026 05:20:00 +0100
+ -- Sebastien Decugis <sdecugis@freediameter.net>  Fri, 27 Nov 2026 05:20:00 +0100
+
+freediameter (1.6.0) RELEASED; urgency=low
+
+  * Core and API:
+    - Add fd_msg_unhook_avp() to detach an AVP without freeing it, and support
+      encoding basic AVP types without a type-specific callback.
+    - Add support for forcibly closing peer connections and improve handling
+      of clean disconnects, reconnects, and pending watchdog requests.
+    - Fix session lookup and expiration races, routing errors, memory leaks,
+      and other error handling.
+    - Add the SNTP workaround for timestamps after 2036 and SCTP Diameter PPID.
+    - Allow unsorted CA certificates and a configurable project name and
+      vendor ID.
+    - Add --datelogger and use ISO 8601 log timestamps.
+  * Extensions:
+    - Extend rt_rewrite with ADD, VARIABLE and IF support; improve error
+      handling. Allow a standalone wildcard in acl_wl.
+    - Allow app_acct to store primitive values in grouped AVPs and reconnect
+      after PostgreSQL restarts.
+    - Improve DiamEAP and RADIUS gateway plugin linking and error handling;
+      fix dictionary definitions and update contributed JSON dictionaries.
+    - Allow dict_json to start without a configuration file.
+  * Build and packaging:
+    - Switch from libidn to libidn2, require CMake 3.10, and update GnuTLS
+      detection and MySQL/MariaDB support.
+    - Improve Debian package building and add Linux and macOS CI coverage.
+
+ -- Sebastien Decugis <sdecugis@freediameter.net>  Sat, 18 Oct 2025 20:53:05 +0900
 
 freediameter (1.5.0) RELEASED; urgency=low
 
