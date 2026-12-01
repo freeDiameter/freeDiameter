@@ -40,6 +40,11 @@ unless explicitly enabled.
 database; see [tests/CMakeLists.txt](../tests/CMakeLists.txt) and
 [testappacct.c](../tests/testappacct.c).
 
+With `dict_json` enabled, `test_dict_json` checks that replacing the dictionary
+path during metadata validation does not change the opened file being read.
+It also checks rejection of short reads, missing files, directories, FIFOs and
+malformed JSON.
+
 The optional `test_diameap_exchange` uses a disposable MariaDB fixture and
 local Diameter peers to test EAP-MD5 success and failure, including an Identity
 response with a payload longer than its EAP Length field and a truncated

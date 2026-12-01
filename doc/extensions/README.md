@@ -38,6 +38,10 @@ CMake file declares none. Required dictionary modules are noted separately.
 | `dict_json` | Load dictionary definitions from JSON | OFF | jsoncpp, json-schema, PCRE++ | [JSON sample](../dict_json.json.sample); not added for `DebianPackage` builds |
 | `dict_legacy_xml` | Load dictionary definitions from XML | OFF | libxml2 | [Configuration sample](../dict_legacy_xml.conf.sample) |
 
+`dict_json` validates the opened dictionary file as a regular file before
+reading it. Dictionary files and their parent directories must be protected
+against untrusted modification.
+
 ## Applications and gateways
 
 | Extension | Purpose | Default | Additional build dependency | Sample / notes |
