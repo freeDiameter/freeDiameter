@@ -13,6 +13,9 @@ freediameter (2.0.0) UNRELEASED; urgency=low
       app_sip, and DiamEAP, including EAP-TLS and EAP-MD5 responses.
     - Fix use-after-free bugs, memory leaks, TLS shutdown races, peer event
       queue teardown, and transient server accept error handling.
+    - Further harden error handling and resource cleanup in libfdproto, core
+      peer and discovery paths, and extensions.
+    - Fix a race in the strict DTLS/SCTP outgoing fallback test.
   * Transport and peers:
     - Add experimental DTLS over SCTP, disabled by default and currently
       limited to Linux with the required GnuTLS and SCTP support. DTLS/SCTP
