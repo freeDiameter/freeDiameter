@@ -108,6 +108,8 @@ static void sig_hdlr(void)
 /* entry point */
 static int rtd_entry(char * conffile)
 {
+	int ret;
+
 	TRACE_ENTRY("%p", conffile);
 
 	rtd_config_file = conffile;
@@ -119,15 +121,17 @@ static int rtd_entry(char * conffile)
 	}
 
 	/* Initialize the repo */
-	CHECK_FCT( rtd_init() );
-	
-	/* Parse the configuration file */
-	CHECK_FCT( rtd_conf_handle(conffile) );
+	ret = rtd_init();
+	if (!ret)
+		/* Parse the configuration file */
+		ret = rtd_conf_handle(conffile);
 
 	if (pthread_rwlock_unlock(&rtd_lock) != 0) {
 		fd_log_notice("%s: write-unlock failed, aborting", MODULE_NAME);
 		return EDEADLK;
 	}
+	if (ret)
+		return ret;
 
 	/* Register reload callback */
 	CHECK_FCT(fd_event_trig_regcb(SIGUSR1, MODULE_NAME, sig_hdlr));

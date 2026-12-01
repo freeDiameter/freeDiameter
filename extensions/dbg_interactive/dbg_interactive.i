@@ -43,6 +43,7 @@
 /* This text is included in the generated wrapper verbatim */
 #define SWIG
 #undef HAVE_CLOCK_GETTIME
+#include <errno.h>
 #include <freeDiameter/extension.h>
 %}
 

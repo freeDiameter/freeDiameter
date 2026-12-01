@@ -199,9 +199,13 @@ struct msg {
 		
 		if (timeout) {
 			struct timespec ts;
-			(void) clock_gettime(CLOCK_REALTIME, &ts);
-			ts.tv_sec += timeout;
-			ret = fd_msg_send_timeout(&m, anscb_python, l, expcb_python, &ts);
+			if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+				ret = errno;
+				LOG_E("clock_gettime(CLOCK_REALTIME) failed: %s", strerror(ret));
+			} else {
+				ts.tv_sec += timeout;
+				ret = fd_msg_send_timeout(&m, anscb_python, l, expcb_python, &ts);
+			}
 		} else {
 			ret = fd_msg_send(&m, PyCb ? anscb_python : NULL, l);
 		}

@@ -37,6 +37,7 @@
  */
 
 #include <stdlib.h>
+#include <time.h>
 
 static unsigned int seed;
 
@@ -93,9 +94,13 @@ static struct fd_rt_out_hdl * rt_randomizing_hdl = NULL;
 /* entry point */
 static int rt_randomize_entry(char * conffile)
 {
+	struct timespec now;
+
+	CHECK_SYS( clock_gettime(CLOCK_REALTIME, &now) );
+	seed = (unsigned int)now.tv_nsec;
+
 	/* Register the callback */
 	CHECK_FCT(fd_rt_out_register(rt_randomizing, NULL, 4, &rt_randomizing_hdl));
-	seed = (unsigned int)time(NULL);
 	TRACE_DEBUG(INFO, "Extension 'Randomizing' initialized");
 	return 0;
 }

@@ -124,6 +124,7 @@ static int stow_destination_host(struct msg **msg) {
 	struct avp * ph_avp = NULL;
 	struct avp * pi_avp = NULL;
 	struct avp * ps_avp = NULL;
+	int ret;
 
 	/* Look for the Destination-Host AVP in the message */
 	CHECK_FCT(fd_msg_search_avp(*msg, dh_avp_do, &avp));
@@ -134,31 +135,43 @@ static int stow_destination_host(struct msg **msg) {
 		CHECK_FCT(fd_msg_avp_hdr(avp, &ahdr));
 		if (ahdr->avp_value != NULL) {
 			/* add Proxy-Info->{Proxy-Host, Proxy-State} using Destination-Host information */
-			CHECK_FCT(fd_msg_avp_new(ph_avp_do, 0, &ph_avp));
+			CHECK_FCT_DO(fd_msg_avp_new(ph_avp_do, 0, &ph_avp), { ret = __ret__; goto cleanup; });
 			memset(&val, 0, sizeof(val));
                         val.os.data = (uint8_t *)(fd_g_config->cnf_diamid);
 			val.os.len = fd_g_config->cnf_diamid_len;
-			CHECK_FCT(fd_msg_avp_setvalue(ph_avp, &val));
+			CHECK_FCT_DO(fd_msg_avp_setvalue(ph_avp, &val), { ret = __ret__; goto cleanup; });
 
-			CHECK_FCT(fd_msg_avp_new(ps_avp_do, 0, &ps_avp));
+			CHECK_FCT_DO(fd_msg_avp_new(ps_avp_do, 0, &ps_avp), { ret = __ret__; goto cleanup; });
 			memset(&val, 0, sizeof(val));
 			val.os.data = ahdr->avp_value->os.data;
 			val.os.len = ahdr->avp_value->os.len;
-			CHECK_FCT(fd_msg_avp_setvalue(ps_avp, &val));
+			CHECK_FCT_DO(fd_msg_avp_setvalue(ps_avp, &val), { ret = __ret__; goto cleanup; });
 
-			CHECK_FCT(fd_msg_avp_new(pi_avp_do, 0, &pi_avp));
-			CHECK_FCT(fd_msg_avp_add(pi_avp, MSG_BRW_LAST_CHILD, ph_avp));
-			CHECK_FCT(fd_msg_avp_add(pi_avp, MSG_BRW_LAST_CHILD, ps_avp));
+			CHECK_FCT_DO(fd_msg_avp_new(pi_avp_do, 0, &pi_avp), { ret = __ret__; goto cleanup; });
+			CHECK_FCT_DO(fd_msg_avp_add(pi_avp, MSG_BRW_LAST_CHILD, ph_avp), { ret = __ret__; goto cleanup; });
+			ph_avp = NULL;
+			CHECK_FCT_DO(fd_msg_avp_add(pi_avp, MSG_BRW_LAST_CHILD, ps_avp), { ret = __ret__; goto cleanup; });
+			ps_avp = NULL;
 
 			fd_log_debug("Stowed Destination-Host '%.*s' into Proxy-Info", (int)val.os.len, (const char *)val.os.data);
 			/* remove Destination-Host from message */
 			fd_msg_free((msg_or_avp*)avp);
 			/* add Proxy-Info */
-			CHECK_FCT(fd_msg_avp_add(*msg, MSG_BRW_LAST_CHILD, pi_avp));
+			CHECK_FCT_DO(fd_msg_avp_add(*msg, MSG_BRW_LAST_CHILD, pi_avp), { ret = __ret__; goto cleanup; });
+			pi_avp = NULL;
 		}
 	}
 
 	return 0;
+
+cleanup:
+	if (pi_avp)
+		CHECK_FCT_DO(fd_msg_free((msg_or_avp *)pi_avp), /* continue */);
+	if (ps_avp)
+		CHECK_FCT_DO(fd_msg_free((msg_or_avp *)ps_avp), /* continue */);
+	if (ph_avp)
+		CHECK_FCT_DO(fd_msg_free((msg_or_avp *)ph_avp), /* continue */);
+	return ret;
 }
 
 /* The callback for putting Destination-Host into Proxy-Info and restoring it on the way back */

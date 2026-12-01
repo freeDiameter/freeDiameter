@@ -172,7 +172,12 @@ struct session {
 	void settimeout(long seconds) {
 		struct timespec timeout;
 		int ret;
-		clock_gettime(CLOCK_REALTIME, &timeout);
+		if (clock_gettime(CLOCK_REALTIME, &timeout) != 0) {
+			ret = errno;
+			LOG_E("clock_gettime(CLOCK_REALTIME) failed: %s", strerror(ret));
+			DI_ERROR(ret, NULL, NULL);
+			return;
+		}
 		timeout.tv_sec += seconds;
 		ret = fd_sess_settimeout( $self, &timeout );
 		if (ret != 0) {

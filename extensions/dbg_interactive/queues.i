@@ -182,7 +182,12 @@ struct fifo {
 			}
 		}
 		
-		clock_gettime(CLOCK_REALTIME, &ts);
+		if (clock_gettime(CLOCK_REALTIME, &ts) != 0) {
+			ret = errno;
+			LOG_E("clock_gettime(CLOCK_REALTIME) failed: %s", strerror(ret));
+			DI_ERROR(ret, NULL, NULL);
+			return NULL;
+		}
 		ts.tv_sec += seconds;
 		
 		Py_BEGIN_ALLOW_THREADS

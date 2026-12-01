@@ -73,6 +73,11 @@ static void display_info(char * queue_desc, char * peer, int current_count, int 
 
 /* Thread to display periodical debug information */
 static pthread_t thr;
+static void cleanup_monitor_buffer(void *arg)
+{
+	free(*(char **)arg);
+}
+
 static void * mn_thr(void * arg)
 {
 #ifdef DEBUG
@@ -82,6 +87,8 @@ static void * mn_thr(void * arg)
 	char * buf = NULL;
 	size_t len;
 	
+	pthread_cleanup_push(cleanup_monitor_buffer, &buf);
+
 	/* Loop */
 	while (1) {
 		int current_count, limit_count, highest_count;
@@ -132,8 +139,7 @@ static void * mn_thr(void * arg)
 		sleep(1);
 	}
 	
-	free(buf);
-	return NULL;
+	pthread_cleanup_pop(1);
 }
 
 /* Function called on receipt of MONITOR_SIGNAL */
