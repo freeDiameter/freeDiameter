@@ -6,9 +6,13 @@ on:
       # Mondays at 03:00
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   checker:
     name: SecretChecker
+    permissions: {}
     runs-on: ubuntu-latest
     environment: coverity
     outputs:

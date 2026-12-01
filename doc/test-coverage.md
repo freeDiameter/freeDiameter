@@ -82,6 +82,13 @@ run, rather than silently pass as skipped. The AUTH-disabled DTLS/SCTP cases
 are expected to skip. The SCTP-enabled OpenSSL build is used for the DTLS
 interoperability tests.
 
+The CI workflows limit repository-token permissions to reading contents; the
+Coverity secret-checking job disables repository-token permissions entirely.
+
+The Python TLS clients and server in the SCTP shared-port and outgoing-fallback
+tests explicitly require TLS 1.2 or newer. Python 3.6 uses protocol-disable
+flags because it lacks the minimum-version API.
+
 The separate AddressSanitizer job runs all the C tests, including `testcnx`, and
 the multi-peer scenarios with leak detection enabled, using TCP without TLS and
 with SCTP disabled. The sanitizer job disables only ODR

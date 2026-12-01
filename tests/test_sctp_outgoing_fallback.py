@@ -64,6 +64,10 @@ def scenario(peers):
 
             if mode == "fallback":
                 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                if sys.version_info >= (3, 7):
+                    context.minimum_version = ssl.TLSVersion.TLSv1_2
+                else:
+                    context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1
                 context.load_verify_locations(cafile=str(peers.ca_cert))
                 context.verify_mode = ssl.CERT_REQUIRED
                 cert, key = peers.credentials[1]

@@ -19,6 +19,10 @@ def scenario(peers):
                 connect_neighbors=False)
     peers.wait(lambda: "Local server address(es)" in peers.text(0), "server startup")
     context = ssl.create_default_context(cafile=str(peers.ca_cert))
+    if sys.version_info >= (3, 7):
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+    else:
+        context.options |= ssl.OP_NO_TLSv1 | ssl.OP_NO_TLSv1_1
     cert, key = peers.credentials[1]
     context.load_cert_chain(str(cert), str(key))
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_SCTP) as sock:

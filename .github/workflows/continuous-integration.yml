@@ -1,6 +1,9 @@
 name: build
 on: [push]
 
+permissions:
+  contents: read
+
 jobs:
   all:
     runs-on: ${{ matrix.os }}
