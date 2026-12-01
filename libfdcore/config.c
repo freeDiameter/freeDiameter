@@ -574,43 +574,23 @@ int fd_conf_parse()
 	if (!fd_g_config->cnf_sec_data.tls_disabled) {
 		if (fd_g_config->cnf_sec_data.dh_file) {
 			gnutls_datum_t dhparams = { NULL, 0 };
-			size_t alloc = 0;
 			FILE *stream = fopen (fd_g_config->cnf_sec_data.dh_file, "rb");
 			if (!stream) {
 				int err = errno;
 				TRACE_DEBUG(INFO, "An error occurred while opening '%s': %s", fd_g_config->cnf_sec_data.dh_file, strerror(err));
 				return err; 
 			}
-			do {
-				uint8_t * realloced = NULL;
-				size_t read = 0;
-
-				if (alloc < dhparams.size + BUFSIZ + 1) {
-					alloc += alloc / 2 + BUFSIZ + 1;
-					CHECK_MALLOC_DO( realloced = realloc(dhparams.data, alloc),
-						{
-							free(dhparams.data);
-							return ENOMEM;
-						} )
-					dhparams.data = realloced;
-				}
-
-				read = fread( dhparams.data + dhparams.size, 1, alloc - dhparams.size - 1, stream );
-				dhparams.size += read;
-
-				if (ferror(stream)) {
-					int err = errno;
-					TRACE_DEBUG(INFO, "An error occurred while reading '%s': %s", fd_g_config->cnf_sec_data.dh_file, strerror(err));
-					return err; 
-				}
-			} while (!feof(stream));
-			dhparams.data[dhparams.size] = '\0';
+			CHECK_FCT_DO( fd_conf_stream_to_gnutls_datum(stream, &dhparams), {
+				fclose(stream);
+				TRACE_ERROR("Error reading DH parameters file '%s'", fd_g_config->cnf_sec_data.dh_file);
+				return __ret__;
+			} );
 			fclose(stream);
 			CHECK_GNUTLS_DO( gnutls_dh_params_import_pkcs3( 
 						fd_g_config->cnf_sec_data.dh_cache,
 						&dhparams,
 						GNUTLS_X509_FMT_PEM),
-						 { TRACE_ERROR("Error in DH bits value : %d", fd_g_config->cnf_sec_data.dh_bits ?: GNUTLS_DEFAULT_DHBITS); return EINVAL; } );
+						 { free(dhparams.data); TRACE_ERROR("Error in DH bits value : %d", fd_g_config->cnf_sec_data.dh_bits ?: GNUTLS_DEFAULT_DHBITS); return EINVAL; } );
 			free(dhparams.data);
 
 		} else {

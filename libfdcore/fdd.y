@@ -492,7 +492,7 @@ loadext:		LOADEXT '=' QSTRING extconf ';'
 				if ((fd == NULL) && (*fname != '/')) {
 					char * bkp = fname;
 					CHECK_MALLOC_DO( fname = malloc( strlen(bkp) + strlen(DEFAULT_EXTENSIONS_PATH) + 2 ),
-						{ yyerror (&yylloc, conf, "Not enough memory"); YYERROR; } );
+						{ free(bkp); free($4); yyerror (&yylloc, conf, "Not enough memory"); YYERROR; } );
 					sprintf(fname, DEFAULT_EXTENSIONS_PATH "/%s", bkp);
 					fd = fopen(fname, "r");
 					if (fd == NULL) {
@@ -514,7 +514,7 @@ loadext:		LOADEXT '=' QSTRING extconf ';'
 					if ((fd == NULL) && (*cfname != '/')) {
 						char * test;
 						CHECK_MALLOC_DO( test = malloc( strlen(cfname) + strlen(DEFAULT_CONF_PATH) + 2 ),
-							{ yyerror (&yylloc, conf, "Not enough memory"); YYERROR; } );
+							{ free(fname); free(cfname); yyerror (&yylloc, conf, "Not enough memory"); YYERROR; } );
 						sprintf(test, DEFAULT_CONF_PATH "/%s", cfname);
 						fd = fopen(test, "r");
 						if (fd) {
@@ -530,7 +530,7 @@ loadext:		LOADEXT '=' QSTRING extconf ';'
 				}
 				
 				CHECK_FCT_DO( fd_ext_add( fname, cfname ),
-					{ yyerror (&yylloc, conf, "Error adding extension"); YYERROR; } );
+					{ free(fname); free(cfname); yyerror (&yylloc, conf, "Error adding extension"); YYERROR; } );
 			}
 			;
 			
@@ -918,6 +918,7 @@ tls_ca:			TLS_CA '=' QSTRING ';'
 					gnutls_x509_crt_t * calist;
 					unsigned int cacount;
 					gnutls_datum_t cafile;
+					int added;
 					
 					CHECK_FCT_DO( fd_conf_stream_to_gnutls_datum(fd, &cafile), 
 							{ fclose(fd); yyerror (&yylloc, conf, "Error reading CA file."); YYERROR; } );
@@ -926,9 +927,16 @@ tls_ca:			TLS_CA '=' QSTRING ';'
 							{ free(cafile.data); fclose(fd); yyerror (&yylloc, conf, "Error importing CA file."); YYERROR; } );
 					free(cafile.data);
 					
-					CHECK_GNUTLS_DO( gnutls_x509_trust_list_add_cas (fd_g_config->cnf_sec_data.trustlist, calist, cacount, 0),
-							{ yyerror (&yylloc, conf, "Error saving CA in trust list."); YYERROR; } );
+					CHECK_GNUTLS_DO( added = gnutls_x509_trust_list_add_cas (fd_g_config->cnf_sec_data.trustlist, calist, cacount, 0),
+							{ gnutls_free(calist); fclose(fd); free($3); yyerror (&yylloc, conf, "Error saving CA in trust list."); YYERROR; } );
 					gnutls_free(calist);
+					if ((unsigned int)added != cacount) {
+						TRACE_ERROR("Only %d of %u CA certificates were added to the trust list.", added, cacount);
+						fclose(fd);
+						free($3);
+						yyerror (&yylloc, conf, "Incomplete CA trust list.");
+						YYERROR;
+					}
 				}
 				fclose(fd);
 				conf->cnf_sec_data.ca_file = $3;
@@ -956,6 +964,7 @@ tls_crl:		TLS_CRL '=' QSTRING ';'
 					gnutls_x509_crl_t * crllist;
 					unsigned int crlcount;
 					gnutls_datum_t crlfile;
+					int added;
 					
 					CHECK_FCT_DO( fd_conf_stream_to_gnutls_datum(fd, &crlfile), 
 							{ fclose(fd); yyerror (&yylloc, conf, "Error reading CRL file."); YYERROR; } );
@@ -964,10 +973,18 @@ tls_crl:		TLS_CRL '=' QSTRING ';'
 							{ free(crlfile.data); fclose(fd); yyerror (&yylloc, conf, "Error importing CRL file."); YYERROR; } );
 					free(crlfile.data);
 					
-					CHECK_GNUTLS_DO( gnutls_x509_trust_list_add_crls (fd_g_config->cnf_sec_data.trustlist, crllist, crlcount, 
+					CHECK_GNUTLS_DO( added = gnutls_x509_trust_list_add_crls (fd_g_config->cnf_sec_data.trustlist, crllist, crlcount,
 									GNUTLS_TL_VERIFY_CRL,
 									0),
-							{ yyerror (&yylloc, conf, "Error importing CRL in trust list."); YYERROR; } );
+							{ gnutls_free(crllist); fclose(fd); free($3); yyerror (&yylloc, conf, "Error importing CRL in trust list."); YYERROR; } );
+					gnutls_free(crllist);
+					if ((unsigned int)added != crlcount) {
+						TRACE_ERROR("Only %d of %u CRLs were added to the trust list.", added, crlcount);
+						fclose(fd);
+						free($3);
+						yyerror (&yylloc, conf, "Incomplete CRL trust list.");
+						YYERROR;
+					}
 				}
 				fclose(fd);
 				conf->cnf_sec_data.crl_file = $3;

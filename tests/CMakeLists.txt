@@ -153,6 +153,13 @@ FOREACH( TEST ${TEST_LIST} )
    ENDIF()
 ENDFOREACH( TEST )
 
+# Exercise the daemon parser with controlled GnuTLS trust-list insertion results.
+ADD_EXECUTABLE(test_tls_list_failures test_tls_list_failures.c)
+ADD_DEPENDENCIES(test_tls_list_failures libfdcore)
+TARGET_INCLUDE_DIRECTORIES(test_tls_list_failures PRIVATE "${CMAKE_BINARY_DIR}/libfdcore")
+TARGET_LINK_LIBRARIES(test_tls_list_failures libfdproto libfdcore ${GNUTLS_LIBRARIES} ${GCRYPT_LIBRARY})
+ADD_TEST(NAME test_tls_list_failures COMMAND test_tls_list_failures ${TEST_ARGUMENTS})
+
 # The discovery routing configuration is tested independently of the extension.
 SET(RD_CONFIG_TEST_DIR "${CMAKE_CURRENT_BINARY_DIR}/rt_discover_config")
 FILE(MAKE_DIRECTORY "${RD_CONFIG_TEST_DIR}")

@@ -139,6 +139,7 @@ TLS_Cred = "/etc/ssl/certs/freeDiameter.pem", "/etc/ssl/private/freeDiameter.key
 # The file containing the list of trusted Certificate Authorities (PEM list)
 # (This parameter is passed to gnutls_certificate_set_x509_trust_file function)
 # The directive can appear several times to specify several files.
+# Configuration fails if not all imported CAs are added to the trust list.
 # Default : no CA file configured. Configure trust anchors for certificate
 # verification; the daemon does not automatically load the system trust store.
 #TLS_CA = "<file.PEM>";
@@ -146,6 +147,8 @@ TLS_Cred = "/etc/ssl/certs/freeDiameter.pem", "/etc/ssl/private/freeDiameter.key
 # Certificate Revocation List file
 # The information about revoked certificates.
 # The file contains a list of trusted CRLs in PEM format. They should have been verified before.
+# Configuration fails if any imported CRL cannot be added to the trust list,
+# including when CRL verification against the configured CAs fails.
 # (This parameter is passed to gnutls_certificate_set_x509_crl_file function)
 # Note: openssl CRL format might have interoperability issue with GNUTLS format.
 # Default : no CRL file configured.

@@ -27,7 +27,9 @@ an extension authorizes them. Use [acl_wl.conf.sample](acl_wl.conf.sample)
 for whitelist syntax. DNS records alone do not authorize a peer.
 
 TLS credentials and trust anchors must match the peer identities used in the
-deployment. Protect private keys and any extension configuration containing
+deployment. Configuration fails if the local trust list cannot accept every
+imported CA or CRL, including CRLs that fail verification against the configured
+CAs. Protect private keys and any extension configuration containing
 passwords. `No_TLS` assumes external transport security such as IPsec; it
 does not establish that security. Do not copy cleartext or test credentials
 from local fixtures into a production deployment.
