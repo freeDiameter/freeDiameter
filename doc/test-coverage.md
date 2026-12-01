@@ -83,6 +83,15 @@ violation detection because extensions intentionally export the same
 `fd_ext_depends` symbol; it does not disable leak detection. The job also
 requires the TCP shutdown and asynchronous-extension scenarios to run.
 
+C tests using `tests.h` attempt an all-thread GDB backtrace when their
+internal watchdog expires, before reporting failure. GDB must be installed and
+permitted to attach (for example, Linux ptrace restrictions may prevent it).
+Debugger errors are reported and capture is limited to 15 seconds; the output
+is included in the test log and may contain test data. This does not cover
+external CTest timeouts or tests without that watchdog. The multi-peer plan
+includes `test_timeout_diagnostics` to exercise capture and failure handling;
+it also checks a real GDB backtrace on Linux when attachment is permitted.
+
 The harness starts separate daemons with distinct identities and dynamically
 selected ports bound to IPv4 loopback. It waits for connections and exchanges,
 applies timeouts, checks daemon shutdown, and prints peer logs on failure.

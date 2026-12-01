@@ -259,6 +259,13 @@ IF(TARGET dbg_interactive)
 ENDIF()
 
 IF(BUILD_MULTI_PEER_TESTS)
+	ADD_EXECUTABLE(test_timeout_fixture test_timeout_fixture.c)
+	TARGET_LINK_LIBRARIES(test_timeout_fixture libfdproto libfdcore ${GNUTLS_LIBRARIES} ${GCRYPT_LIBRARY})
+	ADD_TEST(NAME test_timeout_diagnostics
+		COMMAND ${DBG_INTERACTIVE_TEST_PYTHON} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_timeout_diagnostics.py
+			$<TARGET_FILE:test_timeout_fixture>)
+	SET_TESTS_PROPERTIES(test_timeout_diagnostics PROPERTIES LABELS "multi-peer" TIMEOUT 35)
+
 	OPTION(MULTI_PEER_USE_TLS "Use TLS/DTLS for the multi-peer scenarios" OFF)
 	OPTION(MULTI_PEER_USE_SCTP "Use SCTP instead of TCP for the multi-peer scenarios" OFF)
 	IF(MULTI_PEER_USE_SCTP AND DISABLE_SCTP)
