@@ -40,7 +40,8 @@
 int clock_gettime(int clk_id, struct timespec* ts)
 {
 	struct timeval tv;
-	gettimeofday (&tv, NULL);
+	if (gettimeofday (&tv, NULL) != 0)
+		return -1;
 	ts->tv_sec = tv.tv_sec;
 	ts->tv_nsec = tv.tv_usec * 1000;
 	return 0;

@@ -43,7 +43,7 @@
 
 /* Internal to the library */
 extern const char * type_base_name[];
-void fd_msg_eteid_init(void);
+int fd_msg_eteid_init(void);
 int fd_sess_init(void);
 void fd_sess_fini(void);
 

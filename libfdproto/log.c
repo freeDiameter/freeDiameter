@@ -35,6 +35,7 @@
 
 #include "fdproto-internal.h"
 
+#include <errno.h>
 #include <stdarg.h>
 
 pthread_mutex_t fd_log_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -200,7 +201,7 @@ char * fd_log_time ( struct timespec * ts, char * buf, size_t len, int incl_date
 	if (!ts) {
 		ret = clock_gettime(CLOCK_REALTIME, &tp);
 		if (ret != 0) {
-			snprintf(buf, len, "%s", strerror(ret));
+			snprintf(buf, len, "%s", strerror(errno));
 			return buf;
 		}
 		ts = &tp;

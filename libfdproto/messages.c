@@ -41,6 +41,7 @@
 #include "fdproto-internal.h"
 
 #include <sys/param.h>
+#include <time.h>
 
 /* Type of object */
 enum msg_objtype {
@@ -1427,8 +1428,9 @@ int fd_msg_source_setrr( struct msg * msg, DiamId_t diamid, size_t diamidlen, st
 {
 	struct dict_object 	*avp_rr_model = NULL;
 	avp_code_t 		 code = AC_ROUTE_RECORD;
-	struct avp 		*avp;
+	struct avp 		*avp = NULL;
 	union avp_value		 val;
+	int			 ret;
 
 	TRACE_ENTRY( "%p %p %zd %p", msg, diamid, diamidlen, dict);
 	
@@ -1455,19 +1457,25 @@ int fd_msg_source_setrr( struct msg * msg, DiamId_t diamid, size_t diamidlen, st
 	}
 
 	/* Create the AVP with this model */
-	CHECK_FCT( fd_msg_avp_new ( avp_rr_model, 0, &avp ) );
+	CHECK_FCT_DO( fd_msg_avp_new ( avp_rr_model, 0, &avp ), { ret = __ret__; goto cleanup; } );
 
 	/* Set the AVP value with the diameter id */
 	memset(&val, 0, sizeof(val));
 	val.os.data = (uint8_t *)diamid;
 	val.os.len  = diamidlen;
-	CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
+	CHECK_FCT_DO( fd_msg_avp_setvalue( avp, &val ), { ret = __ret__; goto cleanup; } );
 
 	/* Add the AVP in the message */
-	CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+	CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ), { ret = __ret__; goto cleanup; } );
+	avp = NULL;
 	
 	/* done */
 	return 0;
+
+cleanup:
+	if (avp)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp), /* continue */ );
+	return ret;
 }
 
 int fd_msg_source_get( struct msg * msg, DiamId_t* diamid, size_t * diamidlen )
@@ -1570,11 +1578,16 @@ struct fd_msg_pmdl * fd_msg_pmdl_get(struct msg * msg)
 static uint32_t fd_eteid;
 static pthread_mutex_t fd_eteid_lck = PTHREAD_MUTEX_INITIALIZER;
 
-void fd_msg_eteid_init(void)
+int fd_msg_eteid_init(void)
 {
-	uint32_t t = (uint32_t)time(NULL);
+	struct timespec now;
+	uint32_t t;
+
+	CHECK_SYS( clock_gettime(CLOCK_REALTIME, &now) );
+	t = (uint32_t)now.tv_sec;
 	srand48(t);
-	fd_eteid = (t << 20) | ((uint32_t)lrand48() & ( (1 << 20) - 1 ));
+	fd_eteid = (t << 20) | ((uint32_t)lrand48() & ((1 << 20) - 1));
+	return 0;
 }
 
 uint32_t fd_msg_eteid_get ( void )
@@ -1701,9 +1714,7 @@ int fd_msg_avp_value_encode ( void *data, struct avp *avp )
 				val.os.data = (uint8_t*)data;
 				val.os.len = strlen(data);
 				break;
-			case AVP_TYPE_GROUPED:
 			default:
-				/* There's no obvious rendering for GROUPED AVPs */
 				TRACE_DEBUG(INFO, "This AVP type does not provide a callback to encode formatted data. ENOTSUP.");
 				return ENOTSUP;
 			}
@@ -2381,7 +2392,7 @@ static int parsedict_do_msg(struct dictionary * dict, struct msg * msg, int only
 		ASSERT(((fd_dict_gettype(msg->msg_model, &dicttype) == 0) && (dicttype == DICT_COMMAND)));
 		(void)fd_dict_getval( msg->msg_model, &data);
 		if ((data.cmd_code != msg->msg_public.msg_code) 
-		||  ((data.cmd_flag_val & data.cmd_flag_mask) != (msg->msg_public.msg_flags && data.cmd_flag_mask))) {
+		||  ((data.cmd_flag_val & data.cmd_flag_mask) != (msg->msg_public.msg_flags & data.cmd_flag_mask))) {
 			msg->msg_model = NULL;
 		} else {
 			goto chain;
@@ -2511,7 +2522,7 @@ static struct avp * empty_avp(struct dict_object * model_avp)
 	CHECK_FCT_DO( fd_msg_avp_new(model_avp, 0, &avp ), return NULL );
 	
 	/* Type of the AVP */
-	CHECK_FCT_DO( fd_dict_getval(model_avp, &avp_info), return NULL );
+	CHECK_FCT_DO( fd_dict_getval(model_avp, &avp_info), goto error );
 	
 	/* Set an initial size */
 	avp->avp_public.avp_len = GETAVPHDRSZ( avp->avp_public.avp_flags ) + avp_value_sizes[avp_info.avp_basetype];
@@ -2523,13 +2534,14 @@ static struct avp * empty_avp(struct dict_object * model_avp)
 			val.os.data = os;
 			val.os.len  = sizeof(os);
 			avp->avp_public.avp_len += val.os.len;
+			/* fallthrough */
 		case AVP_TYPE_INTEGER32:
 		case AVP_TYPE_INTEGER64:
 		case AVP_TYPE_UNSIGNED32:
 		case AVP_TYPE_UNSIGNED64:
 		case AVP_TYPE_FLOAT32:
 		case AVP_TYPE_FLOAT64:
-			CHECK_FCT_DO( fd_msg_avp_setvalue(avp, &val), return NULL );
+			CHECK_FCT_DO( fd_msg_avp_setvalue(avp, &val), goto error );
 		case AVP_TYPE_GROUPED:
 			/* For AVP_TYPE_GROUPED we don't do anything */
 			break;
@@ -2538,6 +2550,10 @@ static struct avp * empty_avp(struct dict_object * model_avp)
 	}
 	
 	return avp;
+
+error:
+	fd_msg_free(avp);
+	return NULL;
 }
 
 /* Check that a list of AVPs is compliant with a given rule -- will be iterated on the list of rules */

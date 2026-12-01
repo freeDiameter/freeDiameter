@@ -154,10 +154,10 @@ int  fd_rtd_candidate_add(struct rt_data * rtd, DiamId_t peerid, size_t peeridle
 	CHECK_MALLOC( new = malloc(sizeof(struct rtd_candidate)) );
 	memset(new, 0, sizeof(struct rtd_candidate) );
 	fd_list_init(&new->chain, new);
-	CHECK_MALLOC( new->diamid = os0dup(peerid, peeridlen) )
+	CHECK_MALLOC_DO( new->diamid = os0dup(peerid, peeridlen), { free(new); return __ret__; } );
 	new->diamidlen = peeridlen;
 	if (realm) {
-		CHECK_MALLOC( new->realm = os0dup(realm, realmlen) )
+		CHECK_MALLOC_DO( new->realm = os0dup(realm, realmlen), { free(new->diamid); free(new); return __ret__; } );
 		new->realmlen = realmlen;
 	}
 	
@@ -234,7 +234,7 @@ int  fd_rtd_error_add(struct rt_data * rtd, DiamId_t sentto, size_t senttolen, u
 		memset(new, 0, sizeof(struct rtd_error));
 		fd_list_init(&new->chain, NULL);
 
-		CHECK_MALLOC(new->nexthop = os0dup(sentto, senttolen));
+		CHECK_MALLOC_DO(new->nexthop = os0dup(sentto, senttolen), { free(new); return __ret__; });
 		new->nexthoplen = senttolen;
 		
 		if (origin) {
@@ -247,7 +247,7 @@ int  fd_rtd_error_add(struct rt_data * rtd, DiamId_t sentto, size_t senttolen, u
 					goto after_origin;
 				}
 			}
-			CHECK_MALLOC_DO( new->erh = (DiamId_t)os0dup(origin, originsz), { free(new); return __ret__; });
+			CHECK_MALLOC_DO( new->erh = (DiamId_t)os0dup(origin, originsz), { free(new->nexthop); free(new); return __ret__; });
 			new->erhlen = originsz;
 		}
 after_origin:

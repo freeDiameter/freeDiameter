@@ -464,7 +464,9 @@ uint32_t fd_os_hash ( uint8_t * string, size_t len )
 		/* Handle the last few bytes of the input */
 		switch(len) {
 			case 3: hash ^= data[2] << 16;
+				/* fall through */
 			case 2: hash ^= data[1] << 8;
+				/* fall through */
 			case 1: hash ^= data[0];
 	        		hash *= m;
 		}
@@ -477,7 +479,9 @@ uint32_t fd_os_hash ( uint8_t * string, size_t len )
 		switch(align)
 		{
 			case 1: t |= data[2] << 16;
+				/* fall through */
 			case 2: t |= data[1] << 8;
+				/* fall through */
 			case 3: t |= data[0];
 		}
 		t <<= (8 * align);
@@ -515,7 +519,9 @@ uint32_t fd_os_hash ( uint8_t * string, size_t len )
 			switch(align)
 			{
 			case 3: d |= data[2] << 16;
+				/* fall through */
 			case 2: d |= data[1] << 8;
+				/* fall through */
 			case 1: d |= data[0];
 			}
 
@@ -530,7 +536,9 @@ uint32_t fd_os_hash ( uint8_t * string, size_t len )
 			switch(len)
 			{
 			case 3: hash ^= data[2] << 16;
+				/* fall through */
 			case 2: hash ^= data[1] << 8;
+				/* fall through */
 			case 1: hash ^= data[0];
 					hash *= m;
 			};
@@ -540,8 +548,11 @@ uint32_t fd_os_hash ( uint8_t * string, size_t len )
 			switch(len)
 			{
 			case 3: d |= data[2] << 16;
+				/* fall through */
 			case 2: d |= data[1] << 8;
+				/* fall through */
 			case 1: d |= data[0];
+				/* fall through */
 			case 0: hash ^= (t >> sr) | (d << sl);
 					hash *= m;
 			}
