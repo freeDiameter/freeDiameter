@@ -4,6 +4,24 @@ The current GitHub Actions workflow runs the standard build and tests on
 `ubuntu-latest`; this is not evidence for every Ubuntu or Debian release. See
 `INSTALL` for the portable source-build procedure.
 
+## Install a distribution package
+
+Debian and Ubuntu publish a `freediameter` metapackage. On Ubuntu, enable the
+Universe repository if it is not already enabled. Install with:
+
+```sh
+sudo apt update
+sudo apt install freediameter
+```
+
+See the [Debian package index](https://packages.debian.org/search?keywords=freediameter)
+and [Ubuntu package index](https://packages.ubuntu.com/search?keywords=freediameter)
+for the suites where it is available. The metapackage depends on the daemon
+and extensions. Package versions and enabled extensions are maintained by
+each distribution and may differ from the current upstream source. Review the
+packaged documentation and configure peer identities, credentials, and
+authorized peers before connecting the daemon to a network.
+
 For Ubuntu, the CI workflow uses development packages named
 `libsctp-dev`, `libgnutls28-dev`, `libgcrypt-dev`, and `libidn2-dev`, in
 addition to CMake, C and C++ compilers, Bison 3.0+, Flex, and pkg-config. If

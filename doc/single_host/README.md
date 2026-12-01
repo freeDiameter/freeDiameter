@@ -17,3 +17,27 @@ Adjust ports, listener addresses, and extension paths for the build and host,
 then run two daemon instances using the corresponding configuration files.
 The default ports may conflict with other services. Protect and discard the
 generated private keys with the rest of the test directory.
+
+## Test with TLS
+
+The generated certificates can also be used for a TLS-protected local test.
+They are signed by a temporary test CA, include the two peer identities, and
+expire after two days. Use this only in an isolated test environment; do not
+reuse these keys or this CA in production.
+
+After copying the sample files and generating the certificates as described
+above, edit the copies of the peer configuration files in the build
+directory:
+
+- In `freeDiameter-1.conf`, add `SecPort = 30869;`. In its `ConnectPeer`
+  directive, remove `No_TLS` and set `port = 30879;`.
+- In `freeDiameter-2.conf`, change `SecPort` to `30879;`. In its
+  `ConnectPeer` directive, remove `No_TLS` and set `port = 30869;`.
+- Keep the sample `TLS_Cred` and `TLS_CA` paths unchanged, or adjust them if
+  the certificate directory was moved.
+
+These are distinct secure listener ports for the two local peers. The
+`ConnectPeer` port must match the other peer's `SecPort`; without `No_TLS`,
+the connection uses TLS on that secure port. Start both daemons with their
+respective copied configurations. The default fixture remains cleartext if
+you do not make these changes.

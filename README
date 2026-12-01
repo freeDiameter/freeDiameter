@@ -29,9 +29,28 @@ The implementation consists in several components:
       freeDiameterd framework. Extensions can provide the handling of a Diameter 
       server application, but also advanced routing features, peer management, etc.
 
+## Build and test
+
+Install the prerequisites listed in [INSTALL](INSTALL), then build and run the
+local tests from a separate directory:
+
+```sh
+git clone https://github.com/freeDiameter/freeDiameter.git
+cd freeDiameter
+mkdir test.quickstart
+cd test.quickstart
+cmake .. -DBUILD_MULTI_PEER_TESTS=ON -DBUILD_TEST_APP=ON
+cmake --build .
+ctest --output-on-failure
+```
+
+The multi-peer test harness requires Python 3.6 or newer. This build does not
+create a deployment configuration; see the
+[getting-started guide](doc/getting-started.md) before running the daemon.
 
 Start with the documentation index in doc/README.md. See INSTALL for build
 instructions, and contrib/README for the status of contributed material.
+Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 freeDiameter was previously known as the "waaad" project (WIDE AAA Daemon)
 
