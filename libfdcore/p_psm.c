@@ -628,7 +628,11 @@ psm_loop:
 
 		if (cur_state == STATE_OPEN_NEW) {
 			/* OK, we have received something, so the connection is supposedly now in OPEN state at the remote site */
-			fd_psm_change_state(peer, STATE_OPEN );
+			CHECK_FCT_DO( fd_psm_change_state(peer, STATE_OPEN ), {
+				fd_hook_call(HOOK_MESSAGE_DROPPED, msg, peer, "Peer state transition failed", fd_msg_pmdl_get(msg));
+				CHECK_FCT_DO( fd_msg_free(msg), );
+				goto psm_end;
+			} );
 		}
 
 		/* Now handle non-link-local messages */
