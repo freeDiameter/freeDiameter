@@ -20,6 +20,8 @@ Features and extensions depend on build options and platform prerequisites.
 - [Installation guides](../INSTALL): platform and packaging details.
 - [Contributed material](../contrib/README): status and caveats for optional
   tools, dictionaries and test PKI.
+- [Security policy](../SECURITY.md): supported versions and private
+  vulnerability reporting.
 
 ## Reference and ownership
 
