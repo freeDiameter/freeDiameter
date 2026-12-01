@@ -1,4 +1,4 @@
-freediameter (2.0.0) UNRELEASED; urgency=low
+freediameter (2.0.0) RELEASED; urgency=low
 
   * Upgrade notes:
     - The library API/SONAME version changed from 7 to 13. Applications and
@@ -43,7 +43,7 @@ freediameter (2.0.0) UNRELEASED; urgency=low
   * Thanks also to everyone who helped with GitHub issues and pull requests,
     including atari83, kamilnerSSL, lukem, and velichkov.
 
- -- Sebastien Decugis <sdecugis@freediameter.net>  Fri, 27 Nov 2026 05:20:00 +0100
+ -- Sebastien Decugis <sdecugis@freediameter.net>  Tue, 01 Dec 2026 19:30:00 +0100
 
 freediameter (1.6.0) RELEASED; urgency=low
 

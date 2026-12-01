@@ -8,8 +8,8 @@ part of the core freeDiameter runtime unless explicitly built or loaded.
 - [`containers/`](./containers/): Ubuntu 24.04 Podman build and test setup,
   including disposable database fixtures. It requires network access and the
   documented container setup; database fixtures are for tests only.
-- [`debian/`](./debian/): Debian/Ubuntu package definitions. The changelog is
-  prepared for `2.0.0 UNRELEASED`. A full binary package build succeeded on
+- [`debian/`](./debian/): Debian/Ubuntu package definitions. The changelog
+  describes the 2.0.0 release. A full binary package build succeeded on
   Ubuntu 24.04 amd64 in a container, with compiler and package metadata
   warnings. Tests were disabled by the package rules; the packages were not
   installed or runtime-tested.
