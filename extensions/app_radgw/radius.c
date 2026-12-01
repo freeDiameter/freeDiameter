@@ -239,7 +239,7 @@ static char * print_char(char c)
 	if (c >= 32 && c < 127)
 		sprintf(print_char_buf, "%c", c);
 	else
-		sprintf(print_char_buf, "<%02x>", c);
+		sprintf(print_char_buf, "<%02x>", (uint8_t)c);
 	return print_char_buf;
 }
 

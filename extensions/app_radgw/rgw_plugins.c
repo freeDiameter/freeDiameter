@@ -368,7 +368,7 @@ int rgw_plg_loop_req(struct rgw_radius_msg_meta **rad, struct msg **diam_msg, st
 	}
 	
 	/* Send the radius message back if required */
-	if ((ret == -2) && rad_ans && rad) {
+	if ((ret == -2) && rad_ans) {
 		CHECK_FCT_DO( rgw_client_finish_send(&rad_ans, *rad, cli), /* It failed, it can't be helped... */);
 	}
 	

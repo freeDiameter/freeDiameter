@@ -7,6 +7,7 @@
 
 
 #include <freeDiameter/extension.h>
+#include <stdint.h>
 #include <signal.h>
 #include <time.h>
 #define AUTH_APP_ID				    16777238
@@ -259,7 +260,7 @@ void * gx_sm_th(void *sm)
  
 	fd_event_timedget(gx_sm->events, &tout , ETIMEDOUT, &evt_code, NULL, NULL );
 	 CHECK_SYS_DO( clock_gettime( CLOCK_REALTIME, &tout), goto out);
-	printf("in tout sec %d\n", tout.tv_sec); 
+	printf("in tout sec %jd\n", (intmax_t)tout.tv_sec);
 	if(evt_code == ETIMEDOUT) {
 	    
 	    snd_ccr_msg(&gx_sm, ccr_cmd);
