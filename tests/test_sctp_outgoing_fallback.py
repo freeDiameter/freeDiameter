@@ -56,10 +56,11 @@ def scenario(peers):
         connection, _ = listener.accept()
         with connection:
             connection.settimeout(15)
-            _, negotiated = struct.unpack("=iI", connection.getsockopt(
-                socket.IPPROTO_SCTP, SCTP_AUTH_SUPPORTED, 8))
-            if bool(negotiated) != auth:
-                raise AssertionError("unexpected negotiated SCTP-AUTH capability")
+            if mode != "strict":
+                _, negotiated = struct.unpack("=iI", connection.getsockopt(
+                    socket.IPPROTO_SCTP, SCTP_AUTH_SUPPORTED, 8))
+                if bool(negotiated) != auth:
+                    raise AssertionError("unexpected negotiated SCTP-AUTH capability")
 
             if mode == "fallback":
                 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -78,6 +79,7 @@ def scenario(peers):
                         raise AssertionError("TLS connection did not receive a Diameter CER")
                     peers.wait(lambda: fallback_warning in peers.text(0), "fallback warning")
             elif mode == "strict":
+                # The association may close before accept; its AUTH status then reverts to the socket default.
                 peers.wait(lambda: "DTLS/SCTP requires SCTP-AUTH on the association" in peers.text(0),
                            "strict DTLS rejection")
                 if connection.recv(1):
