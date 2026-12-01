@@ -200,7 +200,7 @@ conffile:		/* Empty is OK -- for simplicity here, we reject in daemon later */
 			| conffile errors
 			{
 				yyerror(&yylloc, conf, "An error occurred while parsing the configuration file");
-				return EINVAL;
+				YYABORT;
 			}
 			;
 
@@ -333,7 +333,7 @@ processingpeerspattern:		PROCESSINGPEERSPATTERN '=' QSTRING ';'
 						bl = regerror(err, &conf->cnf_processing_peers_pattern_regex, NULL, 0);
 
 						/* Alloc the buffer for error message */
-						CHECK_MALLOC( buf = malloc(bl) );
+						CHECK_MALLOC_DO( buf = malloc(bl), { free(pattern); YYNOMEM; } );
 
 						/* Get the error message content */
 						regerror(err, &conf->cnf_processing_peers_pattern_regex, buf, bl);
@@ -341,10 +341,12 @@ processingpeerspattern:		PROCESSINGPEERSPATTERN '=' QSTRING ';'
 
 						/* Free the buffer, return the error */
 						free(buf);
+						free(pattern);
 
 						yyerror (&yylloc, conf, "Invalid regular expression in ProcessingPeersPattern");
 						YYERROR;
 					} );
+				free(pattern);
 			}
 			;
 

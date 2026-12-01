@@ -297,7 +297,14 @@ int fd_conf_parse()
 	
 	/* call yacc parser */
 	TRACE_DEBUG (FULL, "Parsing configuration file: %s", fd_g_config->cnf_file);
-	CHECK_FCT_DO( fddparse(fd_g_config), { fclose(fddin); return __ret__; } );
+	CHECK_FCT_DO( fddparse(fd_g_config), {
+		fclose(fddin);
+		if (__ret__ == 1)
+			return EINVAL;
+		if (__ret__ == 2)
+			return ENOMEM;
+		return __ret__;
+	} );
 	
 	/* close the file */
 	fclose(fddin);

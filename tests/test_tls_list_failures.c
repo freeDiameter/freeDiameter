@@ -129,6 +129,11 @@ int main(int argc, char *argv[])
 			fd_g_config->cnf_sec_data.crl_file = NULL;
 		}
 	}
+	CHECK(0, parse_list("ProcessingPeersPattern", "worker[0-9]*.example.com"));
+	CHECK(0, regexec(&fd_g_config->cnf_processing_peers_pattern_regex,
+			 "worker1.example.com", 0, NULL, 0));
+	regfree(&fd_g_config->cnf_processing_peers_pattern_regex);
+	CHECK(1, parse_list("ProcessingPeersPattern", "[") == 1);
 	CHECK(0, unlink(path));
 	PASSTEST();
 }
