@@ -182,13 +182,15 @@ TLS_Cred = "/etc/ssl/certs/freeDiameter.pem", "/etc/ssl/private/freeDiameter.key
 # The Tc timer of this peer.
 # It is the delay before a new attempt is made to reconnect a disconnected peer.
 # The value is expressed in seconds. The recommended value is 30 seconds.
+# Must be <= INT_MAX / 200; the same limit applies to per-peer TcTimer values.
 # Default: 30
 #TcTimer = 30;
 
 # The Tw timer of this peer.
 # It is the delay before a watchdog message is sent, as described in RFC 3539.
 # The value is expressed in seconds. The default value is 30 seconds. Value must
-# be greater or equal to 6 seconds. See details in the RFC.
+# be greater or equal to 6 seconds and <= INT_MAX / 2; the same limit applies to
+# per-peer TwTimer values. See details in the RFC.
 # Default: 30
 #TwTimer = 30;
 

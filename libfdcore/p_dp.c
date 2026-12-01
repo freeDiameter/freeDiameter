@@ -132,7 +132,7 @@ int fd_p_dp_handle(struct msg ** msg, int req, struct fd_peer * peer)
 		/* A request on another SCTP stream may still be in flight. */
 		CHECK_FCT(start_grace_deadline(peer));
 		CHECK_FCT( fd_psm_change_state(peer, STATE_CLOSING_GRACE) );
-		fd_psm_next_timeout(peer, 0, GRACE_TIMEOUT);
+		CHECK_FCT( fd_psm_next_timeout(peer, 0, GRACE_TIMEOUT) );
 		CHECK_FCT( fd_out_send( msg, NULL, peer, 0) );
 	} else {
 		/* We received a DPA */
@@ -155,7 +155,7 @@ int fd_p_dp_handle(struct msg ** msg, int req, struct fd_peer * peer)
 		if ((to_receive != 0) || (to_send != 0)) {
 			TRACE_DEBUG(INFO, "Received DPA but pending load: [%ld, %ld], giving grace delay before closing", to_receive, to_send);
 		}
-		fd_psm_next_timeout(peer, 0, GRACE_TIMEOUT);
+		CHECK_FCT( fd_psm_next_timeout(peer, 0, GRACE_TIMEOUT) );
 		peer->p_flags.pf_localterm = 1;
 	}
 	
@@ -170,6 +170,7 @@ int fd_p_dp_initiate(struct fd_peer * peer, char * reason)
 	struct avp * avp = NULL;
 	struct dict_enumval_request er;
 	union avp_value val;
+	int ret;
 	
 	TRACE_ENTRY("%p %p", peer, reason);
 	
@@ -177,34 +178,41 @@ int fd_p_dp_initiate(struct fd_peer * peer, char * reason)
 	CHECK_FCT( fd_msg_new ( fd_dict_cmd_DPR, MSGFL_ALLOC_ETEID, &msg ) );
 	
 	/* Add the Origin information */
-	CHECK_FCT( fd_msg_add_origin ( msg, 0 ) );
+	CHECK_FCT_DO( fd_msg_add_origin ( msg, 0 ), { ret = __ret__; goto cleanup; } );
 	
 	/* Add the Disconnect-Cause */
-	CHECK_FCT( fd_msg_avp_new ( fd_dict_avp_DC, 0, &avp ) );
+	CHECK_FCT_DO( fd_msg_avp_new ( fd_dict_avp_DC, 0, &avp ), { ret = __ret__; goto cleanup; } );
 	
 	/* Search the value in the dictionary */
 	memset(&er, 0, sizeof(er));
-	CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_TYPE, TYPE_OF_AVP, fd_dict_avp_DC, &er.type_obj, ENOENT )  );
+	CHECK_FCT_DO( fd_dict_search( fd_g_config->cnf_dict, DICT_TYPE, TYPE_OF_AVP, fd_dict_avp_DC, &er.type_obj, ENOENT ), { ret = __ret__; goto cleanup; } );
 	er.search.enum_name = reason ?: "REBOOTING";
-	CHECK_FCT_DO( fd_dict_search( fd_g_config->cnf_dict, DICT_ENUMVAL, ENUMVAL_BY_STRUCT, &er, &dictobj, ENOENT ), { ASSERT(0); /* internal error: unknown reason */ }  );
-	CHECK_FCT( fd_dict_getval( dictobj, &er.search ) );
+	CHECK_FCT_DO( fd_dict_search( fd_g_config->cnf_dict, DICT_ENUMVAL, ENUMVAL_BY_STRUCT, &er, &dictobj, ENOENT ), { ret = __ret__; goto cleanup; } );
+	CHECK_FCT_DO( fd_dict_getval( dictobj, &er.search ), { ret = __ret__; goto cleanup; } );
 	
 	/* Set the value in the AVP */
 	val.u32 = er.search.enum_value.u32;
-	CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
-	CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+	CHECK_FCT_DO( fd_msg_avp_setvalue( avp, &val ), { ret = __ret__; goto cleanup; } );
+	CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ), { ret = __ret__; goto cleanup; } );
+	avp = NULL;
 	
 	/* Save the value also in the peer */
 	peer->p_hdr.info.runtime.pir_lastDC = val.u32;
 	
 	/* Update the peer state and timer */
-	CHECK_FCT(start_grace_deadline(peer));
+	CHECK_FCT_DO( start_grace_deadline(peer), { ret = __ret__; goto cleanup; } );
 	peer->p_flags.pf_localterm = 1;
-	CHECK_FCT( fd_psm_change_state(peer, STATE_CLOSING_GRACE) );
-	fd_psm_next_timeout(peer, 0, DPR_TIMEOUT);
+	CHECK_FCT_DO( fd_psm_change_state(peer, STATE_CLOSING_GRACE), { ret = __ret__; goto cleanup; } );
+	CHECK_FCT_DO( fd_psm_next_timeout(peer, 0, DPR_TIMEOUT), { ret = __ret__; goto cleanup; } );
 	
 	/* Now send the DPR message */
 	CHECK_FCT_DO( fd_out_send(&msg, NULL, peer, 0), /* ignore since we are on timeout anyway */ );
 	
-	return 0;
+	ret = 0;
+cleanup:
+	if (avp)
+		CHECK_FCT_DO( fd_msg_free(avp), );
+	if (msg)
+		CHECK_FCT_DO( fd_msg_free(msg), );
+	return ret;
 }

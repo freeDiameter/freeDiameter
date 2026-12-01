@@ -35,6 +35,7 @@
 
 #include "fdcore-internal.h"
 #include <sys/stat.h>
+#include <time.h>
 
 /* Configuration management */
 
@@ -44,6 +45,8 @@
 #ifndef GNUTLS_DEFAULT_DHBITS
 # define GNUTLS_DEFAULT_DHBITS 1024
 #endif /* GNUTLS_DEFAULT_DHBITS */
+
+static char * allocated_cnf_file = NULL;
 
 static int endpoint_addresses_equal(const struct fd_endpoint *a, const struct fd_endpoint *b)
 {
@@ -60,6 +63,8 @@ static int endpoint_addresses_equal(const struct fd_endpoint *a, const struct fd
 /* Initialize the fd_g_config structure to default values -- it should already have been initialized to all-0 */
 int fd_conf_init()
 {
+	struct timespec now;
+
 	TRACE_ENTRY();
 	
 	fd_g_config->cnf_eyec = EYEC_CONFIG;
@@ -85,7 +90,8 @@ int fd_conf_init()
 	fd_g_config->cnf_flags.no_sctp = 1;
 	#endif /* DISABLE_SCTP */
 	
-	fd_g_config->cnf_orstateid = (uint32_t) time(NULL);
+	CHECK_SYS( clock_gettime(CLOCK_REALTIME, &now) );
+	fd_g_config->cnf_orstateid = (uint32_t)now.tv_sec;
 	fd_g_config->cnf_rr_in_answers = 1;
 	
 	CHECK_FCT( fd_dict_init(&fd_g_config->cnf_dict) );
@@ -195,6 +201,8 @@ int fd_conf_stream_to_gnutls_datum(FILE * pemfile, gnutls_datum_t *out)
 			CHECK_MALLOC_DO( realloced = realloc(out->data, alloc),
 				{
 					free(out->data);
+					out->data = NULL;
+					out->size = 0;
 					return ENOMEM;
 				} )
 			out->data = realloced;
@@ -206,6 +214,8 @@ int fd_conf_stream_to_gnutls_datum(FILE * pemfile, gnutls_datum_t *out)
 		if (ferror(pemfile)) {
 			int err = errno;
 			TRACE_DEBUG(INFO, "An error occurred while reading file: %s", strerror(err));
+			free(out->data);
+			memset(out, 0, sizeof(*out));
 			return err; 
 		}
 	} while (!feof(pemfile));
@@ -272,9 +282,10 @@ int fd_conf_parse()
 		char * new_cnf = NULL;
 		/* We got a relative path, attempt to add the default directory prefix */
 		orig = fd_g_config->cnf_file;
-		CHECK_MALLOC( new_cnf = malloc(strlen(orig) + strlen(DEFAULT_CONF_PATH) + 2) ); /* we will not free it, but not important */
+		CHECK_MALLOC( new_cnf = malloc(strlen(orig) + strlen(DEFAULT_CONF_PATH) + 2) );
 		sprintf( new_cnf, DEFAULT_CONF_PATH "/%s", orig );
 		fd_g_config->cnf_file = new_cnf;
+		allocated_cnf_file = new_cnf;
 		fddin = fopen(fd_g_config->cnf_file, "r");
 	}
 	if (fddin == NULL) {
@@ -286,7 +297,7 @@ int fd_conf_parse()
 	
 	/* call yacc parser */
 	TRACE_DEBUG (FULL, "Parsing configuration file: %s", fd_g_config->cnf_file);
-	CHECK_FCT(  fddparse(fd_g_config)  );
+	CHECK_FCT_DO( fddparse(fd_g_config), { fclose(fddin); return __ret__; } );
 	
 	/* close the file */
 	fclose(fddin);
@@ -343,7 +354,12 @@ int fd_conf_parse()
 			return EINVAL;
 		}
 		fd_g_config->cnf_diamid = info->ai_canonname;
-		CHECK_FCT( fd_os_validate_DiameterIdentity(&fd_g_config->cnf_diamid, &fd_g_config->cnf_diamid_len, 1) );
+		ret = fd_os_validate_DiameterIdentity(&fd_g_config->cnf_diamid, &fd_g_config->cnf_diamid_len, 1);
+		if (ret) {
+			fd_g_config->cnf_diamid = NULL;
+			freeaddrinfo(info);
+			return ret;
+		}
 		freeaddrinfo(info);
 	} else {
 		CHECK_FCT( fd_os_validate_DiameterIdentity(&fd_g_config->cnf_diamid, &fd_g_config->cnf_diamid_len, 0) );
@@ -464,8 +480,9 @@ int fd_conf_parse()
 			TRACE_DEBUG(INFO, "An error occurred while opening '%s': %s", fd_g_config->cnf_sec_data.cert_file, strerror(err));
 			return err; 
 		}
-		CHECK_FCT( fd_conf_stream_to_gnutls_datum(stream, &certfile) );
+		ret = fd_conf_stream_to_gnutls_datum(stream, &certfile);
 		fclose(stream);
+		CHECK_FCT(ret);
 		
 		/* Import the certificate(s) */
 		GNUTLS_TRACE( ret = gnutls_x509_crt_list_import(NULL, &cert_max, &certfile, GNUTLS_X509_FMT_PEM, GNUTLS_X509_CRT_LIST_IMPORT_FAIL_IF_EXCEED) );
@@ -645,6 +662,13 @@ int fd_conf_deinit()
 	/* Destroy the local identity */	
 	free(fd_g_config->cnf_diamid); fd_g_config->cnf_diamid = NULL;
 	free(fd_g_config->cnf_diamrlm); fd_g_config->cnf_diamrlm = NULL;
+
+	if (allocated_cnf_file) {
+		if (fd_g_config->cnf_file == allocated_cnf_file)
+			fd_g_config->cnf_file = NULL;
+		free(allocated_cnf_file);
+		allocated_cnf_file = NULL;
+	}
 	
 	return 0;
 }

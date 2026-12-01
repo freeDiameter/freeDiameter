@@ -17,6 +17,7 @@ unless explicitly enabled.
 | `testostr` | Octet-string hashing and Diameter identity operations. |
 | `testfifo` | FIFO operations, timeouts, concurrent access, cancellation, thresholds, and queue limits, including waking blocked producers when limits change. |
 | `testpeers` | Peer creation, identity lookup, and forced-disconnect peer lifetime. |
+| `test_peer_failures` | Injected clock failures in peer timers and expiry updates, and TCP socket cleanup after a socket-option failure. It does not establish a connection. |
 | `testdict` | Dictionary objects, searches, rules, and deletion. |
 | `testmesg` | Message and AVP construction, serialization, parsing, dictionary and rule validation, and answers. |
 | `testmesg_stress` | Repeated message construction, parsing, answer creation, and serialization. |

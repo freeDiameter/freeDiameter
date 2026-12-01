@@ -378,7 +378,11 @@ static void * serv_th(void * arg)
 		
 		/* Store this connection in the fifo for processing by the worker pool. Will block when the fifo is full */
 		pthread_cleanup_push((void *)fd_cnx_destroy, conn);
-		CHECK_FCT_DO( fd_fifo_post( s->pending, &conn ), break );
+		CHECK_FCT_DO( fd_fifo_post( s->pending, &conn ), {
+			if (conn)
+				fd_cnx_destroy(conn);
+			break;
+		} );
 		pthread_cleanup_pop(0);
 		
 	} while (1);
@@ -395,30 +399,57 @@ error:
 
 
 /* Create a new server structure */
-static struct server * new_serv( int proto, int secur )
+static struct server * new_serv( int proto, int secur, struct cnxctx *conn )
 {
 	struct server * new;
-	int i;
+	int i = 0, ret;
 	
+	if (!conn)
+		return NULL;
+
 	/* New server structure */
-	CHECK_MALLOC_DO( new = malloc(sizeof(struct server)), return NULL );
+	new = malloc(sizeof(struct server));
+	if (!new) {
+		fd_cnx_destroy(conn);
+		return NULL;
+	}
 	
 	memset(new, 0, sizeof(struct server));
 	fd_list_init(&new->chain, new);
 	new->proto = proto;
 	new->secur = secur;
+	new->conn = conn;
 	
-	CHECK_FCT_DO( fd_fifo_new(&new->pending, 5), return NULL);
-	CHECK_MALLOC_DO( new->workers = calloc( fd_g_config->cnf_thr_srv, sizeof(struct pool_workers) ), return NULL );
+	ret = fd_fifo_new(&new->pending, 5);
+	if (ret)
+		goto error;
+	new->workers = calloc(fd_g_config->cnf_thr_srv, sizeof(struct pool_workers));
+	if (!new->workers)
+		goto error;
 	
 	for (i = 0; i < fd_g_config->cnf_thr_srv; i++) {
 		/* Create the pool */
 		new->workers[i].s = new;
 		new->workers[i].id = i;
-		CHECK_POSIX_DO( pthread_create( &new->workers[i].worker, NULL, client_worker, &new->workers[i]), return NULL );
+		ret = pthread_create(&new->workers[i].worker, NULL, client_worker,
+				     &new->workers[i]);
+		if (ret)
+			goto error;
 	}
 	
 	return new;
+
+error:
+	while (i > 0) {
+		i--;
+		CHECK_FCT_DO(fd_thr_term(&new->workers[i].worker), );
+	}
+	free(new->workers);
+	if (new->pending)
+		CHECK_FCT_DO(fd_fifo_del(&new->pending), );
+	fd_cnx_destroy(new->conn);
+	free(new);
+	return NULL;
 }
 
 /* Start all the servers */
@@ -436,13 +467,15 @@ int fd_servers_start()
 		
 		/* Create the server on insecure port */
 		if (fd_g_config->cnf_port) {
-			CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 0) );
-			CHECK_MALLOC( s->conn = fd_cnx_serv_sctp(fd_g_config->cnf_port, empty_conf_ep ? NULL : &fd_g_config->cnf_endpoints, 0) );
+			CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 0,
+				fd_cnx_serv_sctp(fd_g_config->cnf_port,
+					empty_conf_ep ? NULL : &fd_g_config->cnf_endpoints, 0)) );
 			fd_list_insert_before( &FD_SERVERS, &s->chain );
 			CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 			if (!FD_IS_LIST_EMPTY(&fd_g_config->cnf_private_endpoints)) {
-				CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 0) );
-				CHECK_MALLOC( s->conn = fd_cnx_serv_sctp(fd_g_config->cnf_port, &fd_g_config->cnf_private_endpoints, 0) );
+				CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 0,
+					fd_cnx_serv_sctp(fd_g_config->cnf_port,
+						&fd_g_config->cnf_private_endpoints, 0)) );
 				fd_list_insert_before( &FD_SERVERS, &s->chain );
 				CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 			}
@@ -451,20 +484,26 @@ int fd_servers_start()
 		/* Create the server on secure port */
 		if (fd_g_config->cnf_port_tls) {
 #ifdef ENABLE_DTLS_SCTP
-			CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 1) );
+			CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 1,
+				fd_cnx_serv_sctp(fd_g_config->cnf_port_tls,
+					empty_conf_ep ? NULL : &fd_g_config->cnf_endpoints, 1)) );
 #else
-			CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 2) );
+			CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 2,
+				fd_cnx_serv_sctp(fd_g_config->cnf_port_tls,
+					empty_conf_ep ? NULL : &fd_g_config->cnf_endpoints, 0)) );
 #endif
-			CHECK_MALLOC( s->conn = fd_cnx_serv_sctp(fd_g_config->cnf_port_tls, empty_conf_ep ? NULL : &fd_g_config->cnf_endpoints, s->secur == 1) );
 			fd_list_insert_before( &FD_SERVERS, &s->chain );
 			CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 			if (!FD_IS_LIST_EMPTY(&fd_g_config->cnf_private_endpoints)) {
 #ifdef ENABLE_DTLS_SCTP
-				CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 1) );
+				CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 1,
+					fd_cnx_serv_sctp(fd_g_config->cnf_port_tls,
+						&fd_g_config->cnf_private_endpoints, 1)) );
 #else
-				CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 2) );
+				CHECK_MALLOC( s = new_serv(IPPROTO_SCTP, 2,
+					fd_cnx_serv_sctp(fd_g_config->cnf_port_tls,
+						&fd_g_config->cnf_private_endpoints, 0)) );
 #endif
-				CHECK_MALLOC( s->conn = fd_cnx_serv_sctp(fd_g_config->cnf_port_tls, &fd_g_config->cnf_private_endpoints, s->secur == 1) );
 				fd_list_insert_before( &FD_SERVERS, &s->chain );
 				CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 			}
@@ -481,15 +520,15 @@ int fd_servers_start()
 			if (!fd_g_config->cnf_flags.no_ip4) {
 				
 				if (fd_g_config->cnf_port) {
-					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 0) );
-					CHECK_MALLOC( s->conn = fd_cnx_serv_tcp(fd_g_config->cnf_port, AF_INET, NULL) );
+					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 0,
+						fd_cnx_serv_tcp(fd_g_config->cnf_port, AF_INET, NULL)) );
 					fd_list_insert_before( &FD_SERVERS, &s->chain );
 					CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 				}
 
 				if (fd_g_config->cnf_port_tls) {
-					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 1) );
-					CHECK_MALLOC( s->conn = fd_cnx_serv_tcp(fd_g_config->cnf_port_tls, AF_INET, NULL) );
+					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 1,
+						fd_cnx_serv_tcp(fd_g_config->cnf_port_tls, AF_INET, NULL)) );
 					fd_list_insert_before( &FD_SERVERS, &s->chain );
 					CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 				}
@@ -499,15 +538,15 @@ int fd_servers_start()
 			if (!fd_g_config->cnf_flags.no_ip6) {
 
 				if (fd_g_config->cnf_port) {
-					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 0) );
-					CHECK_MALLOC( s->conn = fd_cnx_serv_tcp(fd_g_config->cnf_port, AF_INET6, NULL) );
+					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 0,
+						fd_cnx_serv_tcp(fd_g_config->cnf_port, AF_INET6, NULL)) );
 					fd_list_insert_before( &FD_SERVERS, &s->chain );
 					CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 				}
 
 				if (fd_g_config->cnf_port_tls) {
-					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 1) );
-					CHECK_MALLOC( s->conn = fd_cnx_serv_tcp(fd_g_config->cnf_port_tls, AF_INET6, NULL) );
+					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 1,
+						fd_cnx_serv_tcp(fd_g_config->cnf_port_tls, AF_INET6, NULL)) );
 					fd_list_insert_before( &FD_SERVERS, &s->chain );
 					CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 				}
@@ -526,15 +565,15 @@ int fd_servers_start()
 					continue;
 				
 				if (fd_g_config->cnf_port) {
-					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 0) );
-					CHECK_MALLOC( s->conn = fd_cnx_serv_tcp(fd_g_config->cnf_port, sa->sa_family, ep) );
+					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 0,
+						fd_cnx_serv_tcp(fd_g_config->cnf_port, sa->sa_family, ep)) );
 					fd_list_insert_before( &FD_SERVERS, &s->chain );
 					CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 				}
 
 				if (fd_g_config->cnf_port_tls) {
-					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 1) );
-					CHECK_MALLOC( s->conn = fd_cnx_serv_tcp(fd_g_config->cnf_port_tls, sa->sa_family, ep) );
+					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 1,
+						fd_cnx_serv_tcp(fd_g_config->cnf_port_tls, sa->sa_family, ep)) );
 					fd_list_insert_before( &FD_SERVERS, &s->chain );
 					CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 				}
@@ -550,15 +589,15 @@ int fd_servers_start()
 					continue;
 
 				if (fd_g_config->cnf_port) {
-					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 0) );
-					CHECK_MALLOC( s->conn = fd_cnx_serv_tcp(fd_g_config->cnf_port, sa->sa_family, ep) );
+					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 0,
+						fd_cnx_serv_tcp(fd_g_config->cnf_port, sa->sa_family, ep)) );
 					fd_list_insert_before( &FD_SERVERS, &s->chain );
 					CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 				}
 
 				if (fd_g_config->cnf_port_tls) {
-					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 1) );
-					CHECK_MALLOC( s->conn = fd_cnx_serv_tcp(fd_g_config->cnf_port_tls, sa->sa_family, ep) );
+					CHECK_MALLOC( s = new_serv(IPPROTO_TCP, 1,
+						fd_cnx_serv_tcp(fd_g_config->cnf_port_tls, sa->sa_family, ep)) );
 					fd_list_insert_before( &FD_SERVERS, &s->chain );
 					CHECK_POSIX( pthread_create( &s->thr, NULL, serv_th, s ) );
 				}

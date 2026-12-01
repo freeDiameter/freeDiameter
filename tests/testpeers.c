@@ -36,6 +36,8 @@
 #include "tests.h"
 #include "../libfdcore/discovery_config.h"
 #include <freeDiameter/discovery.h>
+#include <limits.h>
+#include <sys/stat.h>
 
 const char * ids[] = { "b11", "b14", "b1", "b4" };
 #define DomainName "localdomain"
@@ -43,11 +45,16 @@ const char * ids[] = { "b11", "b14", "b1", "b4" };
 static int parse_peer_configuration(const char *text)
 {
 	extern void fddrestart(FILE *input);
+	char path[] = BUILD_DIR "/peer-config-XXXXXX";
 	FILE *input;
+	int fd;
 	int ret;
 
-	input = tmpfile();
+	fd = mkstemp(path);
+	CHECK(1, fd >= 0);
+	input = fdopen(fd, "w+");
 	CHECK(1, input != NULL);
+	CHECK(0, unlink(path));
 	CHECK(1, fputs(text, input) >= 0);
 	CHECK(0, fflush(input));
 	CHECK(0, fseek(input, 0, SEEK_SET));
@@ -231,6 +238,7 @@ static void test_discovery_deadline(void)
 	struct fd_discovery_peer discovery;
 	struct peer_hdr *peer;
 	struct timespec wait;
+	int is_open;
 	int disabled = fd_g_config->cnf_sec_data.tls_disabled;
 	memset(&candidate, 0, sizeof(candidate));
 	memset(&discovery, 0, sizeof(discovery));
@@ -251,7 +259,8 @@ static void test_discovery_deadline(void)
 	fd_g_config->cnf_sec_data.tls_disabled = 0;
 	CHECK(0, fd_peer_add_discovered(&discovery, discovery_callback, NULL));
 	CHECK(0, fd_peer_getbyid((DiamId_t)discovery.identity, strlen(discovery.identity), 0, &peer));
-	CHECK(0, fd_peer_discovery_is_open(discovery.identity, discovery.token));
+	CHECK(0, fd_peer_discovery_is_open(discovery.identity, discovery.token, &is_open));
+	CHECK(0, is_open);
 	/* DNS validity expires even while the PSM is waiting for core startup. */
 	usleep(1100000);
 	CHECK(0, fd_psm_start());
@@ -265,7 +274,8 @@ static void test_discovery_deadline(void)
 	CHECK(0, pthread_mutex_unlock(&discovery_cb_lock));
 	CHECK(0, fd_peer_getbyid((DiamId_t)discovery.identity, strlen(discovery.identity), 0, &peer));
 	CHECK(1, peer == NULL);
-	CHECK(0, fd_peer_discovery_is_open(discovery.identity, discovery.token));
+	CHECK(0, fd_peer_discovery_is_open(discovery.identity, discovery.token, &is_open));
+	CHECK(0, is_open);
 	fd_g_config->cnf_sec_data.tls_disabled = disabled;
 }
 
@@ -386,8 +396,33 @@ static void test_discovery_dpr(void)
 /* Main test routine */
 int main(int argc, char *argv[])
 {
+	umask(077);
 	/* First, initialize the daemon modules */
 	INIT_FD();
+#ifndef DIAMID_IDNA_IGNORE
+	{
+		struct peer_info inf;
+		char invalid_id[] = { (char)0xff, '\0' };
+		memset(&inf, 0, sizeof(inf));
+		inf.pi_diamid = invalid_id;
+		CHECK(EINVAL, fd_peer_add(&inf, __FILE__, NULL, NULL));
+		CHECK(1, invalid_id[0] == (char)0xff);
+	}
+#endif
+	{
+		struct peer_info inf;
+		memset(&inf, 0, sizeof(inf));
+		inf.pi_diamid = "timer.localdomain";
+		inf.config.pic_tctimer = -1;
+		CHECK(EINVAL, fd_peer_add(&inf, __FILE__, NULL, NULL));
+		inf.config.pic_tctimer = INT_MAX / 200 + 1;
+		CHECK(EINVAL, fd_peer_add(&inf, __FILE__, NULL, NULL));
+		inf.config.pic_tctimer = 0;
+		inf.config.pic_twtimer = -1;
+		CHECK(EINVAL, fd_peer_add(&inf, __FILE__, NULL, NULL));
+		inf.config.pic_twtimer = INT_MAX / 2 + 1;
+		CHECK(EINVAL, fd_peer_add(&inf, __FILE__, NULL, NULL));
+	}
 	test_discovery_dpr();
 	test_discovery_configuration();
 	test_sctp_security_configuration();

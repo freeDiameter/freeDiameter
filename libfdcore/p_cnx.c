@@ -87,10 +87,8 @@ static int prepare_connection_list(struct fd_peer * peer)
 	if (FD_IS_LIST_EMPTY(&peer->p_hdr.info.pi_endpoints)) {
 		struct addrinfo hints, *ai, *aip;
 		int ret;
-		if (peer->p_discovery) {
-			fd_peer_event_send(peer, FDEVP_CNX_FAILED, 0, NULL);
+		if (peer->p_discovery)
 			return 0;
-		}
 
 		memset(&hints, 0, sizeof(hints));
 		hints.ai_flags = AI_ADDRCONFIG;
@@ -103,7 +101,8 @@ static int prepare_connection_list(struct fd_peer * peer)
 		}
 		
 		for (aip = ai; aip != NULL; aip = aip->ai_next) {
-			CHECK_FCT( fd_ep_add_merge( &peer->p_hdr.info.pi_endpoints, aip->ai_addr, aip->ai_addrlen, EP_FL_DISC ) );
+			CHECK_FCT_DO( fd_ep_add_merge( &peer->p_hdr.info.pi_endpoints, aip->ai_addr, aip->ai_addrlen, EP_FL_DISC ),
+					{ freeaddrinfo(ai); return __ret__; } );
 		}
 		freeaddrinfo(ai);
 	}

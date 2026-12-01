@@ -2,6 +2,7 @@
 #include "fdcore-internal.h"
 #include "discovery_config.h"
 #include <freeDiameter/discovery.h>
+#include <errno.h>
 #include <limits.h>
 
 #define DISC_RETRY_MAX 300
@@ -29,6 +30,18 @@ static pthread_mutex_t retry_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t retry_wake = PTHREAD_COND_INITIALIZER;
 static pthread_t retry_thread;
 static int retry_running, retry_stopping;
+
+static int read_clock(clockid_t clockid, struct timespec *time)
+{
+	int ret;
+	if (clock_gettime(clockid, time) == 0)
+		return 0;
+	ret = errno;
+	LOG_E("clock_gettime(%s) failed: %s",
+	      clockid == CLOCK_MONOTONIC ? "CLOCK_MONOTONIC" : "CLOCK_REALTIME",
+	      strerror(ret));
+	return ret;
+}
 
 int fd_disc_conf_begin(const char *realm)
 {
@@ -178,15 +191,22 @@ static void *retry_main(void *unused)
 {
 	unsigned int seed;
 	struct timespec now;
+	int ret;
 	(void)unused;
-	clock_gettime(CLOCK_MONOTONIC, &now);
+	ret = read_clock(CLOCK_MONOTONIC, &now);
+	if (ret)
+		return NULL;
 	seed = (unsigned int)now.tv_nsec ^ (unsigned int)now.tv_sec ^ (unsigned int)getpid();
 	pthread_mutex_lock(&retry_lock);
 	while (!retry_stopping) {
 		struct fd_list *item;
 		struct discovery_entry *action = NULL;
 		int failed = 0;
-		clock_gettime(CLOCK_MONOTONIC, &now);
+		ret = read_clock(CLOCK_MONOTONIC, &now);
+		if (ret) {
+			retry_stopping = 1;
+			break;
+		}
 		for (item = entries.next; item != &entries; item = item->next) {
 			struct discovery_entry *entry = item->o;
 			if (entry->event) {
@@ -216,6 +236,7 @@ static void *retry_main(void *unused)
 			int error = action->error, ret = 0;
 			int suppress = error == FD_DISCOVERY_PEER_BUSY ||
 				error == FD_DISCOVERY_PEER_NOT_FRIEND;
+			int clock_error = 0;
 			action->operation = NULL;
 			action->suppressed = suppress;
 			if (!suppress) {
@@ -226,11 +247,17 @@ static void *retry_main(void *unused)
 				delay += rand_r(&seed) % (delay / 10 + 1);
 				if (delay > maximum)
 					delay = maximum;
-				clock_gettime(CLOCK_MONOTONIC, &action->retry_at);
-				action->retry_at.tv_sec += delay;
+				clock_error = read_clock(CLOCK_MONOTONIC, &action->retry_at);
+				if (clock_error)
+					retry_stopping = 1;
+				else
+					action->retry_at.tv_sec += delay;
 			}
 			pthread_mutex_unlock(&retry_lock);
-			if (suppress)
+			if (clock_error)
+				LOG_E("Startup discovery for %s application %u: cannot schedule retry: %s",
+				      action->realm, action->application, strerror(clock_error));
+			else if (suppress)
 				LOG_E("Startup discovery for %s application %u: peer sent %s; "
 				      "automatic retry suppressed",
 				      action->realm, action->application,
@@ -258,7 +285,11 @@ static void *retry_main(void *unused)
 			}
 		} else {
 			struct timespec until;
-			clock_gettime(CLOCK_REALTIME, &until);
+			ret = read_clock(CLOCK_REALTIME, &until);
+			if (ret) {
+				retry_stopping = 1;
+				break;
+			}
 			until.tv_sec++;
 			pthread_cond_timedwait(&retry_wake, &retry_lock, &until);
 		}

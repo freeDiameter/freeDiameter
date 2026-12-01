@@ -1,5 +1,6 @@
 #include "tests.h"
 #include "../extensions/rt_discover/rt_discover.h"
+#include <sys/stat.h>
 
 static void check_config(const char *text, int expected)
 {
@@ -52,6 +53,7 @@ static void check_config(const char *text, int expected)
 
 int main(int argc, char *argv[])
 {
+	umask(077);
 	INIT_FD();
 	check_config("", 0);
 	check_config("Realm = \"example.org\" { Peer = \"p1.example.org\"; "

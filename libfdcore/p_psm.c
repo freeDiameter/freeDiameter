@@ -273,6 +273,8 @@ static void fd_psm_events_free(struct fifo *events)
 				fd_hook_call(HOOK_MESSAGE_DROPPED, evd->cer, NULL, "Message discarded while cleaning peer state machine queue.", fd_msg_pmdl_get(evd->cer));
 				CHECK_FCT_DO( fd_msg_free(evd->cer), /* continue */);
 				fd_cnx_destroy(evd->cnx);
+				free(evd);
+				break;
 			}
 			default:
 				free(ev->data);
@@ -379,12 +381,12 @@ int fd_psm_change_state(struct fd_peer * peer, int new_state)
 }
 
 /* Set timeout timer of next event */
-void fd_psm_next_timeout(struct fd_peer * peer, int add_random, int delay)
+int fd_psm_next_timeout(struct fd_peer * peer, int add_random, int delay)
 {
 	TRACE_DEBUG(FULL, "Peer timeout reset to %d seconds%s", delay, add_random ? " (+/- 2)" : "" );
 
 	/* Initialize the timer */
-	CHECK_POSIX_DO(  clock_gettime( CLOCK_REALTIME,  &peer->p_psm_timer ), ASSERT(0) );
+	CHECK_SYS( clock_gettime(CLOCK_REALTIME, &peer->p_psm_timer) );
 
 	if (add_random) {
 		if (delay > 2)
@@ -407,6 +409,7 @@ void fd_psm_next_timeout(struct fd_peer * peer, int add_random, int delay)
 	/* temporary for debug */
 	peer->p_psm_timer.tv_sec += 10;
 #endif
+	return 0;
 }
 
 /* Cleanup the peer */
@@ -462,7 +465,7 @@ static void cleanup_message_work(void *arg)
 static void * p_psm_th( void * arg )
 {
 	struct fd_peer * peer = (struct fd_peer *)arg;
-	int created_started = started ? 1 : 0;
+	int created_started;
 	int detach_self = 0;
 	int event;
 	size_t ev_sz;
@@ -471,6 +474,11 @@ static void * p_psm_th( void * arg )
 	int message_active = 0;
 
 	CHECK_PARAMS_DO( CHECK_PEER(peer), ASSERT(0) );
+
+	CHECK_POSIX_DO( pthread_mutex_lock(&started_mtx), return NULL );
+	pthread_cleanup_push( fd_cleanup_mutex, &started_mtx );
+	created_started = started ? 1 : 0;
+	pthread_cleanup_pop(1);
 
 	pthread_cleanup_push( cleanup_setstate, arg );
 	pthread_cleanup_push( cleanup_message_work, &message_active );
@@ -492,9 +500,9 @@ static void * p_psm_th( void * arg )
 
 	/* Initialize the timer */
 	if (peer->p_flags.pf_responder) {
-		fd_psm_next_timeout(peer, 0, INCNX_TIMEOUT);
+		CHECK_FCT_DO( fd_psm_next_timeout(peer, 0, INCNX_TIMEOUT), goto psm_end );
 	} else {
-		fd_psm_next_timeout(peer, created_started, 0);
+		CHECK_FCT_DO( fd_psm_next_timeout(peer, created_started, 0), goto psm_end );
 	}
 
 psm_loop:
@@ -658,7 +666,7 @@ psm_loop:
 
 					/* Update the peer timer (only in OPEN state) */
 					if ((cur_state == STATE_OPEN) && (!peer->p_flags.pf_dw_pending)) {
-						fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw);
+						CHECK_FCT_DO( fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw), goto psm_end );
 					}
 					break;
 
@@ -802,7 +810,7 @@ psm_loop:
 				fd_hook_call(HOOK_PEER_CONNECT_FAILED, NULL, peer, "The connection was broken", NULL);
 
 				/* Destroy the connection, restart the timer to a new connection attempt */
-				fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_tctimer ?: fd_g_config->cnf_timer_tc);
+				CHECK_FCT_DO( fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_tctimer ?: fd_g_config->cnf_timer_tc), goto psm_end );
 
 			case STATE_CLOSED:
 				goto psm_reset;
@@ -820,7 +828,7 @@ psm_loop:
 				fd_psm_cleanup(peer, 0);
 
 				/* Reset the timer for next connection attempt */
-				fd_psm_next_timeout(peer, 1, fd_p_dp_newdelay(peer));
+				CHECK_FCT_DO( fd_psm_next_timeout(peer, 1, fd_p_dp_newdelay(peer)), goto psm_end );
 				goto psm_loop;
 		}
 		goto psm_loop;
@@ -913,7 +921,7 @@ psm_loop:
 
 			case STATE_WAITCNXACK:
 				/* Go back to CLOSE */
-				fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_tctimer ?: fd_g_config->cnf_timer_tc);
+				CHECK_FCT_DO( fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_tctimer ?: fd_g_config->cnf_timer_tc), goto psm_end );
 				goto psm_reset;
 
 			default:
@@ -935,29 +943,30 @@ psm_loop:
 
 			case STATE_CLOSED:
 				if (fd_work_is_quiescing()) {
-					fd_psm_next_timeout(peer, 0, DPR_TIMEOUT);
+					CHECK_FCT_DO( fd_psm_next_timeout(peer, 0, DPR_TIMEOUT), goto psm_end );
 					goto psm_loop;
 				}
 				LOG_D("%s: Connecting...", peer->p_hdr.info.pi_diamid);
 				CHECK_FCT_DO( fd_psm_change_state(peer, STATE_WAITCNXACK), goto psm_end );
-				fd_psm_next_timeout(peer, 0, CNX_TIMEOUT);
+				CHECK_FCT_DO( fd_psm_next_timeout(peer, 0, CNX_TIMEOUT), goto psm_end );
 				CHECK_FCT_DO( fd_p_cnx_init(peer), goto psm_end );
 				goto psm_loop;
 
 			case STATE_SUSPECT:
 				/* Mark the connection problem */
 				peer->p_flags.pf_cnx_pb = 1;
+				/* fall through */
 			case STATE_WAITCNXACK:
 			case STATE_WAITCEA:
 				fd_hook_call(HOOK_PEER_CONNECT_FAILED, NULL, peer, "Timeout while waiting for remote peer", NULL);
 				/* Destroy the connection, restart the timer to a new connection attempt */
-				fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_tctimer ?: fd_g_config->cnf_timer_tc);
+				CHECK_FCT_DO( fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_tctimer ?: fd_g_config->cnf_timer_tc), goto psm_end );
 				goto psm_reset;
 
 			case STATE_CLOSING:
 				fd_hook_call(HOOK_PEER_CONNECT_FAILED, NULL, peer, "Connection closed", NULL);
 				/* Destroy the connection, restart the timer to a new connection attempt */
-				fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_tctimer ?: fd_g_config->cnf_timer_tc);
+				CHECK_FCT_DO( fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_tctimer ?: fd_g_config->cnf_timer_tc), goto psm_end );
 				goto psm_reset;
 
 			case STATE_CLOSING_GRACE:
@@ -972,7 +981,7 @@ psm_loop:
 					CHECK_POSIX_DO(pthread_mutex_unlock(&peer->p_state_mtx), goto psm_end);
 					CHECK_SYS_DO(clock_gettime(CLOCK_MONOTONIC, &now), goto psm_end);
 					if ((sent || received || sending) && TS_IS_INFERIOR(&now, &peer->p_grace_deadline)) {
-						fd_psm_next_timeout(peer, 0, 1);
+						CHECK_FCT_DO( fd_psm_next_timeout(peer, 0, 1), goto psm_end );
 						goto psm_loop;
 					}
 					if (sent || received || sending)
@@ -986,7 +995,7 @@ psm_loop:
 
 				fd_psm_cleanup(peer, 0);
 				/* Reset the timer for next connection attempt */
-				fd_psm_next_timeout(peer, 1, fd_p_dp_newdelay(peer));
+				CHECK_FCT_DO( fd_psm_next_timeout(peer, 1, fd_p_dp_newdelay(peer)), goto psm_end );
 				goto psm_loop;
 
 			case STATE_WAITCNXACK_ELEC:

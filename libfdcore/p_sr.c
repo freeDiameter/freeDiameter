@@ -84,7 +84,7 @@ static void srl_dump(const char * text, struct fd_list * srlist)
 	
 	LOG_D("%sSentReq list @%p:", text, srlist);
 	
-	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &now), );
+	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &now), return );
 	
 	for (li = srlist->next; li != srlist; li = li->next) {
 		struct sentreq * sr = (struct sentreq *)li;
@@ -227,10 +227,10 @@ int fd_p_sr_store(struct sr_list * srlist, struct msg **req, uint32_t *hbhloc, u
 	sr->req = *req;
 	sr->prevhbh = hbh_restore;
 	fd_list_init(&sr->expire, sr);
-	CHECK_SYS( clock_gettime(CLOCK_REALTIME, &sr->added_on) );
+	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &sr->added_on), { free(sr); return __ret__; } );
 	
 	/* Search the place in the list */
-	CHECK_POSIX( pthread_mutex_lock(&srlist->mtx) );
+	CHECK_POSIX_DO( pthread_mutex_lock(&srlist->mtx), { free(sr); return __ret__; } );
 	prev = find_or_prev(&srlist->srs, *hbhloc, &match);
 	if (match) {
 		TRACE_DEBUG(INFO, "A request with the same hop-by-hop Id (0x%x) was already sent: error", *hbhloc);

@@ -34,6 +34,7 @@
 *********************************************************************************************************/
 
 #include "fdcore-internal.h"
+#include <limits.h>
 
 /* Global list of peers */
 struct fd_list   fd_g_peers = FD_LIST_INITIALIZER(fd_g_peers);
@@ -103,7 +104,9 @@ static int peer_add( struct peer_info * info, const char * orig_dbg, void (*cb)(
 	int ret = 0;
 	
 	TRACE_ENTRY("%p %p %p %p", info, orig_dbg, cb, cb_data);
-	CHECK_PARAMS(info && info->pi_diamid);
+	CHECK_PARAMS(info && info->pi_diamid &&
+		info->config.pic_tctimer >= 0 && info->config.pic_tctimer <= INT_MAX / 200 &&
+		info->config.pic_twtimer >= 0 && info->config.pic_twtimer <= INT_MAX / 2);
 	
 	if (info->config.pic_realm) {
 		if (!fd_os_is_valid_DiameterIdentity((os0_t)info->config.pic_realm, strlen(info->config.pic_realm))) {
@@ -122,7 +125,11 @@ static int peer_add( struct peer_info * info, const char * orig_dbg, void (*cb)(
 		p->p_hdr.info.pi_diamidlen = strlen(info->pi_diamid);
 	} else {
 		p->p_hdr.info.pi_diamid = info->pi_diamid;
-		CHECK_FCT( fd_os_validate_DiameterIdentity(&p->p_hdr.info.pi_diamid, &p->p_hdr.info.pi_diamidlen, 1) );
+		ret = fd_os_validate_DiameterIdentity(&p->p_hdr.info.pi_diamid, &p->p_hdr.info.pi_diamidlen, 1);
+		if (ret) {
+			p->p_hdr.info.pi_diamid = NULL;
+			goto allocation_error;
+		}
 	}
 	
 	memcpy( &p->p_hdr.info.config, &info->config, sizeof(p->p_hdr.info.config) );
@@ -347,8 +354,11 @@ int fd_peer_discovery_expired(struct fd_peer *peer)
 	int expired;
 	if (!peer->p_discovery)
 		return 0;
-	if (clock_gettime(CLOCK_REALTIME, &now))
+	if (clock_gettime(CLOCK_REALTIME, &now)) {
+		int ret = errno;
+		LOG_E("Cannot read peer discovery expiry clock: %s", strerror(ret));
 		return 1;
+	}
 	if (pthread_mutex_lock(&peer->p_state_mtx))
 		return 1;
 	expired = peer->p_discovery_cancelled ||
@@ -357,30 +367,61 @@ int fd_peer_discovery_expired(struct fd_peer *peer)
 	return expired;
 }
 
-int fd_peer_discovery_is_open(const char *identity, uint64_t token)
+int fd_peer_discovery_is_open(const char *identity, uint64_t token, int *is_open)
 {
 	struct fd_list *li;
 	struct timespec now;
 	int result = 0;
-	if (!identity || !token || clock_gettime(CLOCK_REALTIME, &now) ||
-	    pthread_rwlock_rdlock(&fd_g_peers_rw))
-		return 0;
+	int ret;
+	if (!identity || !token || !is_open)
+		return EINVAL;
+	*is_open = 0;
+	if (clock_gettime(CLOCK_REALTIME, &now)) {
+		ret = errno;
+		LOG_E("Cannot read peer discovery state clock: %s", strerror(ret));
+		return ret;
+	}
+	ret = pthread_rwlock_rdlock(&fd_g_peers_rw);
+	if (ret) {
+		LOG_E("Cannot lock peer registry for discovery state: %s", strerror(ret));
+		return ret;
+	}
 	for (li = fd_g_peers.next; li != &fd_g_peers; li = li->next) {
 		struct fd_peer *peer = li->o;
 		if (!peer->p_discovery || peer->p_discovery_token != token ||
 		    fd_os_almostcasesrch((os0_t)identity, strlen(identity),
 			peer->p_hdr.info.pi_diamid, peer->p_hdr.info.pi_diamidlen, NULL))
 			continue;
-		if (!pthread_mutex_lock(&peer->p_state_mtx)) {
-			result = peer->p_state == STATE_OPEN &&
-				!peer->p_discovery_cancelled &&
-				TS_IS_INFERIOR(&now, &peer->p_discovery_deadline);
-			pthread_mutex_unlock(&peer->p_state_mtx);
+		ret = pthread_mutex_lock(&peer->p_state_mtx);
+		if (ret) {
+			int unlock_ret = pthread_rwlock_unlock(&fd_g_peers_rw);
+			if (unlock_ret)
+				LOG_E("Cannot unlock peer registry after state-lock failure: %s",
+				      strerror(unlock_ret));
+			LOG_E("Cannot lock peer state for discovery check: %s", strerror(ret));
+			return ret;
+		}
+		result = peer->p_state == STATE_OPEN &&
+			!peer->p_discovery_cancelled &&
+			TS_IS_INFERIOR(&now, &peer->p_discovery_deadline);
+		ret = pthread_mutex_unlock(&peer->p_state_mtx);
+		if (ret) {
+			int unlock_ret = pthread_rwlock_unlock(&fd_g_peers_rw);
+			if (unlock_ret)
+				LOG_E("Cannot unlock peer registry after state-unlock failure: %s",
+				      strerror(unlock_ret));
+			LOG_E("Cannot unlock peer state after discovery check: %s", strerror(ret));
+			return ret;
 		}
 		break;
 	}
-	pthread_rwlock_unlock(&fd_g_peers_rw);
-	return result;
+	ret = pthread_rwlock_unlock(&fd_g_peers_rw);
+	if (ret) {
+		LOG_E("Cannot unlock peer registry after discovery check: %s", strerror(ret));
+		return ret;
+	}
+	*is_open = result;
+	return 0;
 }
 
 void fd_peer_discovery_retire(struct fd_peer *peer)
@@ -837,8 +878,18 @@ DECLARE_FD_DUMP_PROTOTYPE(fd_peer_dump, struct peer_hdr * p, int details)
 		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "INVALID/NULL"), return NULL);
 	} else {
 		struct fd_peer * peer = (struct fd_peer *)p;
-		
-		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "%s [%s, cnt:%ldsr,%ldpa]", peer->p_hdr.info.pi_diamid, STATE_STR(fd_peer_getstate(peer)), peer->p_sr.cnt, peer->p_reqin_count), return NULL);
+		enum peer_state state;
+		long sr_count, reqin_count;
+
+		CHECK_POSIX_DO( pthread_mutex_lock(&peer->p_state_mtx), return NULL );
+		state = peer->p_state;
+		reqin_count = peer->p_reqin_count;
+		CHECK_POSIX_DO( pthread_mutex_unlock(&peer->p_state_mtx), return NULL );
+		CHECK_POSIX_DO( pthread_mutex_lock(&peer->p_sr.mtx), return NULL );
+		sr_count = peer->p_sr.cnt;
+		CHECK_POSIX_DO( pthread_mutex_unlock(&peer->p_sr.mtx), return NULL );
+
+		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "%s [%s, cnt:%ldsr,%ldpa]", peer->p_hdr.info.pi_diamid, STATE_STR(state), sr_count, reqin_count), return NULL);
 		if (details > 0) {
 			CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, " rlm:%s", peer->p_hdr.info.runtime.pir_realm ?: "<unknown>"), return NULL);
 			if (peer->p_hdr.info.runtime.pir_prodname) {
@@ -960,9 +1011,10 @@ int fd_peer_handle_newCER( struct msg ** cer, struct cnxctx ** cnx )
 		
 		/* Set the peer Diameter Id and the responder flag parameters */
 		CHECK_MALLOC_DO( peer->p_hdr.info.pi_diamid = os0dup(avp_hdr->avp_value->os.data, avp_hdr->avp_value->os.len), 
-			{ ret = ENOMEM; goto out; } );
+			{ ret = ENOMEM; CHECK_FCT_DO( fd_peer_free(&peer), ); goto out; } );
 		peer->p_hdr.info.pi_diamidlen = avp_hdr->avp_value->os.len;
-		CHECK_MALLOC_DO( peer->p_dbgorig = strdup(fd_cnx_getid(*cnx)), { ret = ENOMEM; goto out; } );
+		CHECK_MALLOC_DO( peer->p_dbgorig = strdup(fd_cnx_getid(*cnx)),
+			{ ret = ENOMEM; CHECK_FCT_DO( fd_peer_free(&peer), ); goto out; } );
 		peer->p_flags.pf_responder = 1;
 		peer->p_flags.pf_delete = 1;
 		
@@ -1011,7 +1063,7 @@ int fd_peer_handle_newCER( struct msg ** cer, struct cnxctx ** cnx )
 	
 	CHECK_FCT_DO( ret = fd_peer_event_send(peer, FDEVP_CNX_INCOMING, sizeof(*ev_data), ev_data),
 		{ free(ev_data); goto out; } );
-	
+
 out:	
 	CHECK_POSIX( pthread_rwlock_unlock(&fd_g_peers_rw) );
 

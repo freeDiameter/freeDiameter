@@ -1087,7 +1087,10 @@ static int msg_rt_out(struct msg * msg)
 		CHECK_FCT( fd_rtd_init(&rtd) );
 
 		/* Add all peers currently in OPEN state */
-		CHECK_FCT( pthread_rwlock_rdlock(&fd_g_activ_peers_rw) );
+		CHECK_FCT_DO(ret = pthread_rwlock_rdlock(&fd_g_activ_peers_rw), {
+			fd_rtd_free(&rtd);
+			return ret;
+		});
 		for (li = fd_g_activ_peers.next; li != &fd_g_activ_peers; li = li->next) {
 			struct fd_peer * p = (struct fd_peer *)li->o;
 			CHECK_FCT_DO( ret = fd_rtd_candidate_add(rtd, 
@@ -1095,26 +1098,41 @@ static int msg_rt_out(struct msg * msg)
 							p->p_hdr.info.pi_diamidlen, 
 							p->p_hdr.info.runtime.pir_realm,
 							p->p_hdr.info.runtime.pir_realmlen), 
-				{ CHECK_FCT_DO( pthread_rwlock_unlock(&fd_g_activ_peers_rw), ); return ret; } );
+				{
+					CHECK_FCT_DO( pthread_rwlock_unlock(&fd_g_activ_peers_rw), );
+					fd_rtd_free(&rtd);
+					return ret;
+				} );
 		}
-		CHECK_FCT( pthread_rwlock_unlock(&fd_g_activ_peers_rw) );
+		CHECK_FCT_DO(ret = pthread_rwlock_unlock(&fd_g_activ_peers_rw), {
+			fd_rtd_free(&rtd);
+			return ret;
+		});
 
 		/* Now let's remove all peers from the Route-Records */
-		CHECK_FCT(  fd_msg_browse(msgptr, MSG_BRW_FIRST_CHILD, &avp, NULL)  );
+		CHECK_FCT_DO(ret = fd_msg_browse(msgptr, MSG_BRW_FIRST_CHILD, &avp, NULL), {
+			fd_rtd_free(&rtd);
+			return ret;
+		});
 		while (avp) {
 			struct avp_hdr * ahdr;
 			struct fd_pei error_info;
-			CHECK_FCT(  fd_msg_avp_hdr( avp, &ahdr )  );
+			CHECK_FCT_DO(ret = fd_msg_avp_hdr(avp, &ahdr), {
+				fd_rtd_free(&rtd);
+				return ret;
+			});
 
 			if ((ahdr->avp_code == AC_ROUTE_RECORD) && (! (ahdr->avp_flags & AVP_FLAG_VENDOR)) ) {
 				/* Parse this AVP */
 				CHECK_FCT_DO( ret = fd_msg_parse_dict ( avp, fd_g_config->cnf_dict, &error_info ),
 					{
 						if (error_info.pei_errcode) {
+							fd_rtd_free(&rtd);
 							CHECK_FCT( return_error( &msgptr, error_info.pei_errcode, error_info.pei_message, error_info.pei_avp) );
 							if (error_info.pei_avp_free) { fd_msg_free(error_info.pei_avp); }
 							return 0;
 						} else {
+							fd_rtd_free(&rtd);
 							return ret;
 						}
 					} );
@@ -1124,11 +1142,17 @@ static int msg_rt_out(struct msg * msg)
 			}
 
 			/* Go to next AVP */
-			CHECK_FCT(  fd_msg_browse(avp, MSG_BRW_NEXT, &avp, NULL)  );
+			CHECK_FCT_DO(ret = fd_msg_browse(avp, MSG_BRW_NEXT, &avp, NULL), {
+				fd_rtd_free(&rtd);
+				return ret;
+			});
 		}
 		
 		/* Save the routing information in the message */
-		CHECK_FCT( fd_msg_rt_associate ( msgptr, rtd ) );
+		CHECK_FCT_DO(ret = fd_msg_rt_associate(msgptr, rtd), {
+			fd_rtd_free(&rtd);
+			return ret;
+		});
 	}
 
 	/* Note: we reset the scores and pass the message to the callbacks, maybe we could reuse the saved scores when we have received an error ? -- TODO */

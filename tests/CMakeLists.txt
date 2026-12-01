@@ -28,6 +28,7 @@ SET(TEST_LIST
 	testostr
 	testfifo
 	testpeers
+	test_peer_failures
 	testdict
 	testmesg
 	testmesg_stress
@@ -52,6 +53,7 @@ INCLUDE_DIRECTORIES(${LFDCORE_INCLUDES})
 
 
 SET(testcnx_ADDITIONAL_LIB  ${CLOCK_GETTIME_LIBS})
+SET(test_peer_failures_ADDITIONAL_LIB ${CLOCK_GETTIME_LIBS})
 SET(testshutdown_ADDITIONAL_LIB ${CLOCK_GETTIME_LIBS})
 SET(testrouting_recovery_ADDITIONAL_LIB ${CLOCK_GETTIME_LIBS})
 SET(testfifo_ADDITIONAL_LIB ${CLOCK_GETTIME_LIBS})

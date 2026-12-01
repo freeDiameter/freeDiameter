@@ -38,7 +38,7 @@ static void *peer_cb_data;
 static void wait_for(int *value, int target, int seconds)
 {
 	struct timespec deadline;
-	clock_gettime(CLOCK_REALTIME, &deadline);
+	CHECK(clock_gettime(CLOCK_REALTIME, &deadline) == 0);
 	deadline.tv_sec += seconds;
 	pthread_mutex_lock(&lock);
 	while (*value < target)
@@ -109,13 +109,13 @@ int fd_peer_add_discovered(const struct fd_discovery_peer *peer,
 	      !strcmp(peer->identity, "other.example.net"));
 	CHECK(!strcmp(peer->realm, "example.net"));
 	CHECK(peer->token != 0);
+	pthread_mutex_lock(&lock);
 	if (scenario == OPTIONS) {
 		CHECK(peer->options.ip_family == FD_DISCOVERY_IPV4);
 		CHECK(peer->options.tc_timer == 60 && peer->options.tw_timer == 45);
 		CHECK(!strcmp(peer->options.tls_priority, "NORMAL"));
 		CHECK(!strcmp(peer->options.peer_realm, "origin.example.net"));
 	}
-	pthread_mutex_lock(&lock);
 	if (retiring) {
 		retiring--;
 		pthread_mutex_unlock(&lock);
@@ -191,14 +191,13 @@ static void remote_disconnect(int status)
 	pthread_mutex_unlock(&lock);
 }
 
-int fd_peer_discovery_is_open(const char *identity, uint64_t token)
+int fd_peer_discovery_is_open(const char *identity, uint64_t token, int *is_open)
 {
-	int open;
 	CHECK(!strcmp(identity, "peer.example.net"));
 	pthread_mutex_lock(&lock);
-	open = token == open_token;
+	*is_open = token == open_token;
 	pthread_mutex_unlock(&lock);
-	return open;
+	return 0;
 }
 
 static void callback(void *data, int error)

@@ -200,7 +200,7 @@ static struct fd_hook_permsgdata * get_or_create_pmd(struct fd_msg_pmdl *pmdl, s
 	struct fd_hook_permsgdata * ret = NULL;
 	struct fd_list * li;
 	
-	CHECK_POSIX_DO( pthread_mutex_lock(&pmdl->lock), );
+	CHECK_POSIX_DO( pthread_mutex_lock(&pmdl->lock), return NULL );
 	
 	if (pmdl->sentinel.o == NULL) {
 		pmdl->sentinel.o = pmdl_free;
@@ -230,7 +230,7 @@ static struct fd_hook_permsgdata * get_or_create_pmd(struct fd_msg_pmdl *pmdl, s
 		}
 	}
 	
-	CHECK_POSIX_DO( pthread_mutex_unlock(&pmdl->lock), );
+	CHECK_POSIX_DO( pthread_mutex_unlock(&pmdl->lock), return NULL );
 	return ret;
 }
 
@@ -312,10 +312,14 @@ void   fd_hook_call(enum fd_hook_type type, struct msg * msg, struct fd_peer * p
 			/* do we need to handle pmd ? */
 			if (h->data_hdl && pmdl) {
 				pmd = get_or_create_pmd(pmdl, h->data_hdl);
+				if (!pmd) {
+					LOG_E("Unable to prepare per-message data for hook type %d; skipping callback", type);
+					continue;
+				}
 			}
 
 			/* Now, call this callback */
-			(*h->fd_hook_cb)(type, msg, &peer->p_hdr, other, pmd, h->regdata);
+			(*h->fd_hook_cb)(type, msg, peer ? &peer->p_hdr : NULL, other, pmd, h->regdata);
 		}
 	}
 	

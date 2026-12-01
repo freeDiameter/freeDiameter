@@ -129,7 +129,7 @@ int fd_p_dw_handle(struct msg ** msg, int req, struct fd_peer * peer)
 		reset_tmr = 1;
 	}
 	if (reset_tmr) {
-		fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw);
+		CHECK_FCT( fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw) );
 	}
 	
 	/* If we are in REOPEN state, increment the counter */
@@ -156,11 +156,11 @@ int fd_p_dw_timeout(struct fd_peer * peer)
 	if (peer->p_flags.pf_dw_pending) {
 		/* We have sent a DWR and received no answer during TwTimer */
 		CHECK_FCT( fd_psm_change_state(peer, STATE_SUSPECT) );
-		fd_psm_next_timeout(peer, 0, 2 * (peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw) );
+		CHECK_FCT( fd_psm_next_timeout(peer, 0, 2 * (peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw)) );
 	} else {
 		/* The timeout has expired, send a DWR */
 		CHECK_FCT( send_DWR(peer) );
-		fd_psm_next_timeout(peer, 0, peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw );
+		CHECK_FCT( fd_psm_next_timeout(peer, 0, peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw) );
 	}
 	
 	return 0;

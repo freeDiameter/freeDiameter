@@ -172,9 +172,8 @@ int main(int argc, char * argv[])
 	sigset_t sig_all;
 
 	/* Block all signals from the current thread and all its future children -- we will catch everything in catch_signals */
-	sigfillset(&sig_all);
-	ret = pthread_sigmask(SIG_BLOCK, &sig_all, NULL);
-	ASSERT(ret == 0);
+	CHECK_SYS_DO( sigfillset(&sig_all), return EXIT_FAILURE );
+	CHECK_POSIX_DO( pthread_sigmask(SIG_BLOCK, &sig_all, NULL), return EXIT_FAILURE );
 
 	/* Parse the command-line */
 	ret = main_cmdline(argc, argv);
@@ -218,13 +217,13 @@ int main(int argc, char * argv[])
 	CHECK_FCT_DO( fd_core_wait_shutdown_complete(), return EXIT_FAILURE );
 
 	/* Just in case it was not the result of a signal, we cancel signals_thr */
-	fd_thr_term(&signals_thr);
+	CHECK_FCT_DO( fd_thr_term(&signals_thr), { LOG_E("Unable to terminate the signal handler thread"); return EXIT_FAILURE; } );
 
 	return EXIT_SUCCESS;
 error:
 	CHECK_FCT_DO( fd_core_shutdown_timeout(60),  );
 	CHECK_FCT_DO( fd_core_wait_shutdown_complete(), return EXIT_FAILURE );
-	fd_thr_term(&signals_thr);
+	CHECK_FCT_DO( fd_thr_term(&signals_thr), LOG_E("Unable to terminate the signal handler thread") );
 	return EXIT_FAILURE;
 }
 

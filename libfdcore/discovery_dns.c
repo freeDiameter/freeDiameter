@@ -575,7 +575,7 @@ static enum fd_disc_dns_status addresses(struct context *ctx, const char *name,
 }
 
 static enum fd_disc_dns_status add_candidate(struct context *ctx, const char *target,
-	uint16_t port, unsigned int protocol, struct path path)
+	uint16_t port, unsigned int protocol, struct path *path)
 {
 	struct fd_disc_dns_candidate *c;
 	enum fd_disc_dns_status st;
@@ -586,25 +586,25 @@ static enum fd_disc_dns_status add_candidate(struct context *ctx, const char *ta
 	strcpy(c->target, target);
 	c->port = port;
 	c->protocol = (enum fd_disc_dns_protocol)protocol;
-	st = addresses(ctx, target, &path, c);
+	st = addresses(ctx, target, path, c);
 	if (st != FD_DISC_DNS_OK)
 		return st;
-	c->ttl = path.ttl;
-	c->chain_count = path.count;
-	memcpy(c->chain, path.names, sizeof(c->chain));
+	c->ttl = path->ttl;
+	c->chain_count = path->count;
+	memcpy(c->chain, path->names, sizeof(c->chain));
 	ctx->result->count++;
 	return FD_DISC_DNS_OK;
 }
 
 static enum fd_disc_dns_status resolve_srv(struct context *ctx, const char *name,
-	unsigned int protocol, struct path path)
+	unsigned int protocol, struct path *path)
 {
 	struct packet *p;
 	struct srv records[DNS_RR_MAX];
 	char owner[FD_DISC_DNS_NAME_MAX + 1];
 	size_t count = 0, i, left;
 	uint32_t rrset_ttl = UINT32_MAX;
-	enum fd_disc_dns_status st = lookup(ctx, name, DNS_SRV, &path, 0, &p, owner);
+	enum fd_disc_dns_status st = lookup(ctx, name, DNS_SRV, path, 0, &p, owner);
 	if (st != FD_DISC_DNS_OK)
 		return st;
 	for (i = 0; i < p->count; i++) {
@@ -627,7 +627,7 @@ static enum fd_disc_dns_status resolve_srv(struct context *ctx, const char *name
 		s->used = 0;
 	}
 	free(p);
-	min_ttl(&path, rrset_ttl);
+	min_ttl(path, rrset_ttl);
 	/* A root target explicitly says the service is unavailable. */
 	for (i = 0; i < count; i++)
 		if (!*records[i].target)
@@ -664,10 +664,10 @@ static enum fd_disc_dns_status resolve_srv(struct context *ctx, const char *name
 			return FD_DISC_DNS_MALFORMED;
 		records[selected].used = 1;
 		left--;
-		branch = path;
+		branch = *path;
 		min_ttl(&branch, records[selected].ttl);
 		st = add_candidate(ctx, records[selected].target, records[selected].port,
-				   protocol, branch);
+				   protocol, &branch);
 		if (st != FD_DISC_DNS_OK && st != FD_DISC_DNS_ABSENT)
 			return st;
 	}
@@ -675,7 +675,7 @@ static enum fd_disc_dns_status resolve_srv(struct context *ctx, const char *name
 }
 
 static enum fd_disc_dns_status resolve_naptr(struct context *ctx, const char *name,
-	unsigned int protocol, struct path path, unsigned int depth,
+	unsigned int protocol, struct path *path, unsigned int depth,
 	char ancestors[DNS_DEPTH_MAX][FD_DISC_DNS_NAME_MAX + 1])
 {
 	struct packet *p;
@@ -690,7 +690,7 @@ static enum fd_disc_dns_status resolve_naptr(struct context *ctx, const char *na
 		if (name_equal(ancestors[i], name))
 			return FD_DISC_DNS_MALFORMED;
 	strcpy(ancestors[depth], name);
-	st = lookup(ctx, name, DNS_NAPTR, &path, 1, &p, owner);
+	st = lookup(ctx, name, DNS_NAPTR, path, 1, &p, owner);
 	if (st != FD_DISC_DNS_OK)
 		return st;
 	for (i = 0; i < p->count; i++) {
@@ -704,7 +704,7 @@ static enum fd_disc_dns_status resolve_naptr(struct context *ctx, const char *na
 		count++;
 	}
 	free(p);
-	min_ttl(&path, rrset_ttl);
+	min_ttl(path, rrset_ttl);
 	/* Stable insertion sort by order, then preference. */
 	for (i = 1; i < count; i++) {
 		struct naptr v = records[i];
@@ -720,7 +720,7 @@ static enum fd_disc_dns_status resolve_naptr(struct context *ctx, const char *na
 	{
 		size_t order_start_count = ctx->result->count;
 		for (i = 0; i < count; i++) {
-			struct path branch = path;
+			struct path branch = *path;
 			struct naptr *n = &records[i];
 			if (n->service == (ctx->extended ? 2 : 1) &&
 			    (!ctx->extended ||
@@ -728,15 +728,15 @@ static enum fd_disc_dns_status resolve_naptr(struct context *ctx, const char *na
 			    (n->protocols & protocol)) {
 				min_ttl(&branch, n->ttl);
 				if (n->flag == 's')
-					st = resolve_srv(ctx, n->target, protocol, branch);
+					st = resolve_srv(ctx, n->target, protocol, &branch);
 				else if (n->flag == 'a')
 					st = add_candidate(ctx, n->target,
 						protocol == FD_DISC_DNS_TLS_TCP ||
 						protocol == FD_DISC_DNS_DTLS_SCTP
-						? 5868 : 3868, protocol, branch);
+						? 5868 : 3868, protocol, &branch);
 				else
 					st = resolve_naptr(ctx, n->target, protocol,
-							   branch, depth + 1, ancestors);
+							   &branch, depth + 1, ancestors);
 				if (st != FD_DISC_DNS_OK &&
 				    st != FD_DISC_DNS_ABSENT)
 					return st;
@@ -825,7 +825,7 @@ enum fd_disc_dns_status fd_disc_dns_resolve(const char *realm,
 		memset(&branch, 0, sizeof(branch));
 		branch.ttl = UINT32_MAX;
 		if (naptr_present) {
-			st = resolve_naptr(&ctx, domain, protocols[i].bit, branch, 0, ancestors);
+			st = resolve_naptr(&ctx, domain, protocols[i].bit, &branch, 0, ancestors);
 		} else {
 			char srvname[FD_DISC_DNS_NAME_MAX + 1];
 			size_t prefix = strlen(protocols[i].prefix);
@@ -834,7 +834,7 @@ enum fd_disc_dns_status fd_disc_dns_resolve(const char *realm,
 			memcpy(srvname + prefix, domain, len + 1);
 			st = add_name(&branch, domain);
 			if (st == FD_DISC_DNS_OK)
-				st = resolve_srv(&ctx, srvname, protocols[i].bit, branch);
+				st = resolve_srv(&ctx, srvname, protocols[i].bit, &branch);
 		}
 		if (st != FD_DISC_DNS_OK && st != FD_DISC_DNS_ABSENT)
 			goto fail;

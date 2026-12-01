@@ -30,11 +30,18 @@ functions and `fd_libproto_fini()` on termination. When using `libfdcore`,
 waits for shutdown. Embedders should handle each returned error and follow
 the lifecycle documented in [libfdcore.h](../include/freeDiameter/libfdcore.h).
 
+Peer timer clock failures are logged at ERROR level and propagated to stop
+the affected peer state machine. An expiry update that cannot read the clock
+leaves the previous deadline and list membership unchanged; a clock failure
+in the expiry worker requests core shutdown after releasing its mutex.
+
 `fd_core_shutdown()` requests shutdown without a forced-exit watchdog;
 `fd_core_shutdown_timeout()` can terminate the entire process if the chosen
 deadline expires, including in an embedding application. `-1` disables that
 watchdog, not the shorter best-effort drain deadlines. Wait for completion
-with `fd_core_wait_shutdown_complete()`. See
+with `fd_core_wait_shutdown_complete()`. If shutdown is requested before the
+framework is running, do not race it with `fd_core_parseconf()` or
+`fd_core_start()`; teardown is synchronous in that case. See
 [test coverage](test-coverage.md) for the daemon's deadline and shutdown limits.
 
 Ownership and callback rules differ by API. For example, `fd_peer_add()`

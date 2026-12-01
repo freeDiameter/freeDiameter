@@ -39,6 +39,7 @@ struct fd_discovery {
 	size_t previous_identity;
 	int replacing_peer;
 	int peer_event, peer_ok, peer_failure;
+	int fatal_error;
 	struct timespec active_expiry;
 	struct timespec initial_deadline;
 };
@@ -83,16 +84,32 @@ static int before(const struct timespec *a, const struct timespec *b)
 		(a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
 }
 
+static int read_clock(clockid_t clockid, struct timespec *time)
+{
+	int ret;
+	if (clock_gettime(clockid, time) == 0)
+		return 0;
+	ret = errno;
+	LOG_E("clock_gettime(%s) failed: %s",
+	      clockid == CLOCK_MONOTONIC ? "CLOCK_MONOTONIC" : "CLOCK_REALTIME",
+	      strerror(ret));
+	return ret;
+}
+
 /* Timed waits use short realtime intervals, while all manager deadlines use
  * monotonic time.  Peer expiry is separately enforced using realtime. */
-static void wait_until(struct fd_discovery *op, const struct timespec *deadline)
+static int wait_until(struct fd_discovery *op, const struct timespec *deadline)
 {
 	struct timespec now, until;
 	long ns;
-	clock_gettime(CLOCK_MONOTONIC, &now);
+	int ret = read_clock(CLOCK_MONOTONIC, &now);
+	if (ret)
+		return ret;
 	if (!before(&now, deadline))
-		return;
-	clock_gettime(CLOCK_REALTIME, &until);
+		return 0;
+	ret = read_clock(CLOCK_REALTIME, &until);
+	if (ret)
+		return ret;
 	if (deadline->tv_sec - now.tv_sec > 1)
 		ns = 1000000000L;
 	else {
@@ -108,18 +125,22 @@ static void wait_until(struct fd_discovery *op, const struct timespec *deadline)
 		until.tv_nsec -= 1000000000L;
 	}
 	pthread_cond_timedwait(&op->changed, &op->lock, &until);
+	return 0;
 }
 
-static void wait_for_peer_change(struct fd_discovery *op)
+static int wait_for_peer_change(struct fd_discovery *op)
 {
 	struct timespec until;
-	clock_gettime(CLOCK_REALTIME, &until);
+	int ret = read_clock(CLOCK_REALTIME, &until);
+	if (ret)
+		return ret;
 	until.tv_nsec += 100000000L;
 	if (until.tv_nsec >= 1000000000L) {
 		until.tv_sec++;
 		until.tv_nsec -= 1000000000L;
 	}
 	pthread_cond_timedwait(&op->changed, &op->lock, &until);
+	return 0;
 }
 
 static int dns_error(enum fd_disc_dns_status status)
@@ -177,7 +198,9 @@ static void *resolve_thread(void *arg)
 static int begin_resolution(struct fd_discovery *op)
 {
 	int ret;
-	clock_gettime(CLOCK_MONOTONIC, &op->dns_started);
+	ret = read_clock(CLOCK_MONOTONIC, &op->dns_started);
+	if (ret)
+		return ret;
 	op->dns_ready = 0;
 	op->dns_cancel = 0;
 	op->dns_pending = 1;
@@ -207,14 +230,21 @@ static void peer_callback(int status, void *data)
 	struct peer_event *event = data;
 	struct fd_discovery *op = event->op;
 	struct timespec now;
+	int ret;
 	pthread_mutex_lock(&op->lock);
-	clock_gettime(CLOCK_MONOTONIC, &now);
-	if (!op->stopping && op->token == event->token &&
-	    before(&now, &op->active_expiry)) {
-		op->peer_event = 1;
-		op->peer_ok = status == 0;
-		op->peer_failure = status;
-		pthread_cond_broadcast(&op->changed);
+	ret = read_clock(CLOCK_MONOTONIC, &now);
+	if (!op->stopping && op->token == event->token) {
+		if (ret) {
+			op->fatal_error = ret;
+			op->peer_event = 1;
+			op->peer_ok = 0;
+			pthread_cond_broadcast(&op->changed);
+		} else if (before(&now, &op->active_expiry)) {
+			op->peer_event = 1;
+			op->peer_ok = status == 0;
+			op->peer_failure = status;
+			pthread_cond_broadcast(&op->changed);
+		}
 	}
 	pthread_mutex_unlock(&op->lock);
 	if (status) {
@@ -267,7 +297,12 @@ static int try_candidate(struct fd_discovery *op,
 	int ret;
 
 retry_add:
-	clock_gettime(CLOCK_MONOTONIC, &now);
+	op->fatal_error = 0;
+	ret = read_clock(CLOCK_MONOTONIC, &now);
+	if (ret) {
+		op->fatal_error = ret;
+		return ret;
+	}
 	if (!before(&now, expiry) || !before(&now, deadline))
 		return ETIMEDOUT;
 	event = malloc(sizeof(*event));
@@ -280,7 +315,12 @@ retry_add:
 	peer.options = op->peer_options;
 	peer.application_id = op->application;
 	peer.token = allocate_token();
-	clock_gettime(CLOCK_REALTIME, &real);
+	ret = read_clock(CLOCK_REALTIME, &real);
+	if (ret) {
+		op->fatal_error = ret;
+		free(event);
+		return ret;
+	}
 	peer.expires.tv_sec = real.tv_sec + expiry->tv_sec - now.tv_sec;
 	peer.expires.tv_nsec = real.tv_nsec + expiry->tv_nsec - now.tv_nsec;
 	if (peer.expires.tv_nsec < 0) {
@@ -311,18 +351,38 @@ retry_add:
 		 * identity to leave the peer registry within this refresh budget. */
 		if (ret == EEXIST && op->replacing_peer &&
 		    identity == op->previous_identity && !op->stopping) {
-			wait_for_peer_change(op);
+			ret = wait_for_peer_change(op);
+			if (ret) {
+				op->fatal_error = ret;
+				return ret;
+			}
 			goto retry_add;
 		}
 		return ret;
 	}
 	while (!op->stopping && !op->peer_event) {
-		clock_gettime(CLOCK_MONOTONIC, &now);
+		ret = read_clock(CLOCK_MONOTONIC, &now);
+		if (ret) {
+			op->fatal_error = ret;
+			break;
+		}
 		if (!before(&now, deadline) || !before(&now, expiry))
 			break;
-		wait_until(op, before(deadline, expiry) ? deadline : expiry);
+		ret = wait_until(op, before(deadline, expiry) ? deadline : expiry);
+		if (ret) {
+			op->fatal_error = ret;
+			break;
+		}
 	}
-	clock_gettime(CLOCK_MONOTONIC, &now);
+	if (!op->fatal_error)
+		ret = read_clock(CLOCK_MONOTONIC, &now);
+	else
+		ret = op->fatal_error;
+	if (ret) {
+		op->fatal_error = ret;
+		cancel_peer(op);
+		return ret;
+	}
 	if (!op->stopping && op->peer_event && op->peer_ok &&
 	    before(&now, expiry) && before(&now, deadline))
 		return 0;
@@ -332,30 +392,34 @@ retry_add:
 	return ret;
 }
 
-static struct timespec attempt_deadline(const struct timespec *deadline,
-	size_t remaining)
+static int attempt_deadline(const struct timespec *deadline, size_t remaining,
+	struct timespec *result)
 {
-	struct timespec now, result;
+	struct timespec now;
 	uint64_t ns, slice;
-	clock_gettime(CLOCK_MONOTONIC, &now);
+	int ret = read_clock(CLOCK_MONOTONIC, &now);
+	if (ret)
+		return ret;
 	if (!before(&now, deadline))
-		return now;
-	ns = (uint64_t)(deadline->tv_sec - now.tv_sec) * 1000000000ULL;
-	if (deadline->tv_nsec >= now.tv_nsec)
-		ns += deadline->tv_nsec - now.tv_nsec;
-	else
-		ns -= now.tv_nsec - deadline->tv_nsec;
-	slice = ns / remaining;
-	if (slice < 500000000ULL)
-		slice = ns < 500000000ULL ? ns : 500000000ULL;
-	result = now;
-	result.tv_sec += slice / 1000000000ULL;
-	result.tv_nsec += slice % 1000000000ULL;
-	if (result.tv_nsec >= 1000000000L) {
-		result.tv_sec++;
-		result.tv_nsec -= 1000000000L;
+		*result = now;
+	else {
+		ns = (uint64_t)(deadline->tv_sec - now.tv_sec) * 1000000000ULL;
+		if (deadline->tv_nsec >= now.tv_nsec)
+			ns += deadline->tv_nsec - now.tv_nsec;
+		else
+			ns -= now.tv_nsec - deadline->tv_nsec;
+		slice = ns / remaining;
+		if (slice < 500000000ULL)
+			slice = ns < 500000000ULL ? ns : 500000000ULL;
+		*result = now;
+		result->tv_sec += slice / 1000000000ULL;
+		result->tv_nsec += slice % 1000000000ULL;
+		if (result->tv_nsec >= 1000000000L) {
+			result->tv_sec++;
+			result->tv_nsec -= 1000000000L;
+		}
 	}
-	return result;
+	return 0;
 }
 
 static void *discovery_worker(void *arg)
@@ -364,7 +428,7 @@ static void *discovery_worker(void *arg)
 	struct timespec deadline, now, expiry;
 	struct fd_disc_dns_result *result;
 	size_t i, j, remaining;
-	int ret, connected;
+	int ret, connected, is_open;
 
 	deadline = op->initial_deadline;
 	pthread_mutex_lock(&op->lock);
@@ -375,14 +439,24 @@ static void *discovery_worker(void *arg)
 			break;
 		}
 		while (!op->stopping && !op->dns_ready) {
-			clock_gettime(CLOCK_MONOTONIC, &now);
+			ret = read_clock(CLOCK_MONOTONIC, &now);
+			if (ret)
+				break;
 			if (!before(&now, &deadline))
 				break;
-			wait_until(op, &deadline);
+			ret = wait_until(op, &deadline);
+			if (ret)
+				break;
 		}
-		if (op->stopping)
-		{
+		if (op->stopping) {
 			finish_resolution(op);
+			break;
+		}
+		if (ret) {
+			op->dns_cancel = 1;
+			finish_resolution(op);
+			if (!op->stopping)
+				report(op, ret);
 			break;
 		}
 		if (!op->dns_ready) {
@@ -394,7 +468,11 @@ static void *discovery_worker(void *arg)
 		finish_resolution(op);
 		if (op->stopping)
 			break;
-		clock_gettime(CLOCK_MONOTONIC, &now);
+		ret = read_clock(CLOCK_MONOTONIC, &now);
+		if (ret) {
+			report(op, ret);
+			break;
+		}
 		if (!before(&now, &deadline)) {
 			report(op, ETIMEDOUT);
 			break;
@@ -428,8 +506,20 @@ static void *discovery_worker(void *arg)
 					remaining = SIZE_MAX;
 				else
 					remaining = (result->count - i) * op->identity_count - j;
-				attempt = attempt_deadline(&deadline, remaining);
+				ret = attempt_deadline(&deadline, remaining, &attempt);
+				if (ret) {
+					free(result);
+					report(op, ret);
+					goto done;
+				}
 				ret = try_candidate(op, &result->candidates[i], j, &expiry, &attempt);
+				if (op->fatal_error) {
+					ret = op->fatal_error;
+					op->fatal_error = 0;
+					free(result);
+					report(op, ret);
+					goto done;
+				}
 				if (ret < 0)
 					break;
 				if (!ret) {
@@ -455,21 +545,41 @@ static void *discovery_worker(void *arg)
 				report(op, ret);
 				goto done;
 			}
-			clock_gettime(CLOCK_MONOTONIC, &now);
+			ret = read_clock(CLOCK_MONOTONIC, &now);
+			if (ret) {
+				cancel_peer(op);
+				report(op, ret);
+				goto done;
+			}
 			if (!before(&now, &expiry))
 				break;
-			if (!fd_peer_discovery_is_open(op->identities[op->active_identity],
-						       op->token)) {
+			ret = fd_peer_discovery_is_open(op->identities[op->active_identity],
+							op->token, &is_open);
+			if (ret) {
+				cancel_peer(op);
+				report(op, ret);
+				goto done;
+			}
+			if (!is_open) {
 				cancel_peer(op);
 				report(op, ECONNRESET);
 				goto done;
 			}
-			wait_for_peer_change(op);
+			ret = wait_for_peer_change(op);
+			if (ret) {
+				cancel_peer(op);
+				report(op, ret);
+				goto done;
+			}
 		}
 		op->previous_identity = op->active_identity;
 		op->replacing_peer = 1;
 		cancel_peer(op);
-		clock_gettime(CLOCK_MONOTONIC, &deadline);
+		ret = read_clock(CLOCK_MONOTONIC, &deadline);
+		if (ret) {
+			report(op, ret);
+			goto done;
+		}
 		deadline.tv_sec += op->timeout;
 	}
 done:
@@ -545,7 +655,9 @@ int fd_discovery_start(const struct fd_discovery_config *config,
 	op->timeout = config->timeout_seconds;
 	op->callback = callback;
 	op->data = data;
-	clock_gettime(CLOCK_MONOTONIC, &op->initial_deadline);
+	ret = read_clock(CLOCK_MONOTONIC, &op->initial_deadline);
+	if (ret)
+		goto fail;
 	op->initial_deadline.tv_sec += op->timeout;
 	pthread_mutex_lock(&registry_lock);
 	if (shutting_down) {
@@ -606,15 +718,29 @@ int fd_discovery_has_peer(struct fd_discovery *op, const char *identity,
 	size_t len, int *matched)
 {
 	struct timespec now;
+	int is_open = 0;
+	int ret;
 	if (!op || !identity || !matched)
 		return EINVAL;
 	pthread_mutex_lock(&op->lock);
-	clock_gettime(CLOCK_MONOTONIC, &now);
+	ret = read_clock(CLOCK_MONOTONIC, &now);
+	if (ret) {
+		pthread_mutex_unlock(&op->lock);
+		return ret;
+	}
 	*matched = !op->stopping && op->token && op->peer_event && op->peer_ok &&
 		before(&now, &op->active_expiry) &&
 		strlen(op->identities[op->active_identity]) == len &&
-		!strncasecmp(op->identities[op->active_identity], identity, len) &&
-		fd_peer_discovery_is_open(op->identities[op->active_identity], op->token);
+		!strncasecmp(op->identities[op->active_identity], identity, len);
+	if (*matched) {
+		ret = fd_peer_discovery_is_open(op->identities[op->active_identity],
+						op->token, &is_open);
+		if (ret) {
+			pthread_mutex_unlock(&op->lock);
+			return ret;
+		}
+		*matched = is_open;
+	}
 	pthread_mutex_unlock(&op->lock);
 	return 0;
 }
@@ -627,6 +753,7 @@ static int score_discovered(void *data, struct msg **message, struct fd_list *ca
 	struct avp *avp;
 	struct avp_hdr *ahdr;
 	size_t count = 0, i = 0;
+	int ret = 0;
 	(void)data;
 	if (fd_msg_hdr(*message, &hdr) ||
 	    fd_msg_browse(*message, MSG_BRW_FIRST_CHILD, &avp, NULL))
@@ -668,15 +795,24 @@ static int score_discovered(void *data, struct msg **message, struct fd_list *ca
 		for (li = candidates->next; li != candidates; li = li->next) {
 			struct rtd_candidate *candidate = (struct rtd_candidate *)li;
 			int matched;
-			if (candidate->score == FD_SCORE_INI &&
-			    !fd_discovery_has_peer(snapshot[i], (char *)candidate->diamid,
-				candidate->diamidlen, &matched) && matched)
+			if (candidate->score != FD_SCORE_INI)
+				continue;
+			ret = fd_discovery_has_peer(snapshot[i], (char *)candidate->diamid,
+						    candidate->diamidlen, &matched);
+			if (ret)
+				break;
+			if (matched)
 				candidate->score += FD_SCORE_DEFAULT_REALM;
 		}
 		release(snapshot[i]);
+		if (ret) {
+			for (++i; i < count; i++)
+				release(snapshot[i]);
+			break;
+		}
 	}
 	free(snapshot);
-	return 0;
+	return ret;
 }
 
 int fd_discovery_routing_init(void)

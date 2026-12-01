@@ -93,21 +93,34 @@ static int fd_tcp_setsockopt(int family, int sk)
 /* Create a socket server and bind it */
 int fd_tcp_create_bind_server( int * sock, sSA * sa, socklen_t salen )
 {
+	int ret;
 	TRACE_ENTRY("%p %p %d", sock, sa, salen);
 	
 	CHECK_PARAMS(  sock && sa  );
 	
 	/* Create the socket */
-	CHECK_SYS(  *sock = socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP)  );
+	*sock = socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP);
+	if (*sock < 0)
+		return errno;
 
 	/* Set the socket options */
-	CHECK_FCT(  fd_tcp_setsockopt(sa->sa_family, *sock)  );
+	ret = fd_tcp_setsockopt(sa->sa_family, *sock);
+	if (ret)
+		goto error;
 	
 	/* Bind the socket */
-	CHECK_SYS(  bind( *sock, sa, salen )  );
+	if (bind(*sock, sa, salen) < 0) {
+		ret = errno;
+		goto error;
+	}
 			
 	/* We're done */
 	return 0;
+
+error:
+	close(*sock);
+	*sock = -1;
+	return ret;
 }
 
 /* Allow clients connections on server sockets */
@@ -133,7 +146,12 @@ int fd_tcp_client( int *sock, sSA * sa, socklen_t salen, sSA * local_sa, socklen
 	CHECK_SYS(  s = socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP)  );
 	
 	/* Set the socket options */
-	CHECK_FCT(  fd_tcp_setsockopt(sa->sa_family, s)  );
+	ret = fd_tcp_setsockopt(sa->sa_family, s);
+	if (ret) {
+		CHECK_SYS_DO( close(s), /* continue */ );
+		*sock = -1;
+		return ret;
+	}
 	
 	/* Cleanup if we are cancelled */
 	pthread_cleanup_push(fd_cleanup_socket, &s);

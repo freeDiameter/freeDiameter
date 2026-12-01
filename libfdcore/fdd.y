@@ -56,6 +56,7 @@
 #include "fdcore-internal.h"
 #include "discovery_config.h"
 #include <freeDiameter/discovery.h>
+#include <limits.h>
 #include "fdd.tab.h"	/* bug : bison does not define the YYLTYPE before including this block, so... */
 
 /* The Lex parser prototype */
@@ -222,7 +223,7 @@ realm:			REALM '=' QSTRING ';'
 
 tctimer:		TCTIMER '=' INTEGER ';'
 			{
-				CHECK_PARAMS_DO( ($3 > 0),
+				CHECK_PARAMS_DO( ($3 > 0 && $3 <= INT_MAX / 200),
 					{ yyerror (&yylloc, conf, "Invalid value"); YYERROR; } );
 				conf->cnf_timer_tc = (unsigned int)$3;
 			}
@@ -230,7 +231,7 @@ tctimer:		TCTIMER '=' INTEGER ';'
 
 twtimer:		TWTIMER '=' INTEGER ';'
 			{
-				CHECK_PARAMS_DO( ($3 > 5),
+				CHECK_PARAMS_DO( ($3 > 5 && $3 <= INT_MAX / 2),
 					{ yyerror (&yylloc, conf, "Invalid value"); YYERROR; } );
 				conf->cnf_timer_tw = (unsigned int)$3;
 			}
@@ -268,8 +269,9 @@ listenon:		LISTENON '=' QSTRING ';'
 				memset(&hints, 0, sizeof(hints));
 				hints.ai_flags = AI_PASSIVE | AI_NUMERICHOST;
 				ret = getaddrinfo($3, NULL, &hints, &ai);
-				if (ret) { yyerror (&yylloc, conf, gai_strerror(ret)); YYERROR; }
-				CHECK_FCT_DO( fd_ep_add_merge( &conf->cnf_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF ), YYERROR );
+				if (ret) { free($3); yyerror (&yylloc, conf, gai_strerror(ret)); YYERROR; }
+				CHECK_FCT_DO( fd_ep_add_merge( &conf->cnf_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF ),
+					{ free($3); freeaddrinfo(ai); YYERROR; } );
 				freeaddrinfo(ai);
 				free($3);
 			}
@@ -300,7 +302,8 @@ privatelistenon:	PRIVATELISTENON '=' QSTRING ';'
 					yyerror (&yylloc, conf, "PrivateListenOn requires a unicast address.");
 					YYERROR;
 				}
-				CHECK_FCT_DO( fd_ep_add_merge( &conf->cnf_private_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF | EP_ACCEPTALL ), YYERROR );
+				CHECK_FCT_DO( fd_ep_add_merge( &conf->cnf_private_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF | EP_ACCEPTALL ),
+					{ free($3); freeaddrinfo(ai); YYERROR; } );
 				freeaddrinfo(ai);
 				free($3);
 			}
@@ -862,7 +865,8 @@ peerparams:		/* empty */
 				}
 				if (ret) { yyerror (&yylloc, conf, gai_strerror(ret)); YYERROR; }
 				
-				CHECK_FCT_DO( fd_ep_add_merge( &fddpi.pi_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF | (disc ?: EP_ACCEPTALL) ), YYERROR );
+				CHECK_FCT_DO( fd_ep_add_merge( &fddpi.pi_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF | (disc ?: EP_ACCEPTALL) ),
+					{ free($4); freeaddrinfo(ai); YYERROR; } );
 				free($4);
 				freeaddrinfo(ai);
 			}
@@ -916,10 +920,10 @@ tls_ca:			TLS_CA '=' QSTRING ';'
 					gnutls_datum_t cafile;
 					
 					CHECK_FCT_DO( fd_conf_stream_to_gnutls_datum(fd, &cafile), 
-							{ yyerror (&yylloc, conf, "Error reading CA file."); YYERROR; } );
+							{ fclose(fd); yyerror (&yylloc, conf, "Error reading CA file."); YYERROR; } );
 							
 					CHECK_GNUTLS_DO( gnutls_x509_crt_list_import2(&calist, &cacount, &cafile, GNUTLS_X509_FMT_PEM, 0),
-							{ yyerror (&yylloc, conf, "Error importing CA file."); YYERROR; } );
+							{ free(cafile.data); fclose(fd); yyerror (&yylloc, conf, "Error importing CA file."); YYERROR; } );
 					free(cafile.data);
 					
 					CHECK_GNUTLS_DO( gnutls_x509_trust_list_add_cas (fd_g_config->cnf_sec_data.trustlist, calist, cacount, 0),
@@ -954,10 +958,10 @@ tls_crl:		TLS_CRL '=' QSTRING ';'
 					gnutls_datum_t crlfile;
 					
 					CHECK_FCT_DO( fd_conf_stream_to_gnutls_datum(fd, &crlfile), 
-							{ yyerror (&yylloc, conf, "Error reading CRL file."); YYERROR; } );
+							{ fclose(fd); yyerror (&yylloc, conf, "Error reading CRL file."); YYERROR; } );
 							
 					CHECK_GNUTLS_DO( gnutls_x509_crl_list_import2(&crllist, &crlcount, &crlfile, GNUTLS_X509_FMT_PEM, 0),
-							{ yyerror (&yylloc, conf, "Error importing CRL file."); YYERROR; } );
+							{ free(crlfile.data); fclose(fd); yyerror (&yylloc, conf, "Error importing CRL file."); YYERROR; } );
 					free(crlfile.data);
 					
 					CHECK_GNUTLS_DO( gnutls_x509_trust_list_add_crls (fd_g_config->cnf_sec_data.trustlist, crllist, crlcount, 

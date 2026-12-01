@@ -1,5 +1,6 @@
 #include "rt_discover.h"
 #include <freeDiameter/discovery.h>
+#include <errno.h>
 
 #define RD_MAX_PENDING 256
 #define RD_MAX_OPERATIONS 64
@@ -44,6 +45,18 @@ static int worker_started, stopping;
 static unsigned int operation_count, pending_count;
 static struct dict_object *destination_realm;
 static struct fd_rt_out_recovery_hdl *recovery_handler;
+
+static int read_clock(clockid_t clockid, struct timespec *time)
+{
+	int ret;
+	if (clock_gettime(clockid, time) == 0)
+		return 0;
+	ret = errno;
+	LOG_E("rt_discover: clock_gettime(%s) failed: %s",
+	      clockid == CLOCK_MONOTONIC ? "CLOCK_MONOTONIC" : "CLOCK_REALTIME",
+	      strerror(ret));
+	return ret;
+}
 
 static int before(const struct timespec *a, const struct timespec *b)
 {
@@ -91,12 +104,14 @@ static void discovery_complete(void *data, int error)
 }
 
 /* Worker-owned PRNG; jitter is for spreading retries, not security. */
-static unsigned int retry_random(void)
+static int retry_random(unsigned int *value)
 {
 	static unsigned int seed;
 	if (!seed) {
 		struct timespec now;
-		clock_gettime(CLOCK_MONOTONIC, &now);
+		int ret = read_clock(CLOCK_MONOTONIC, &now);
+		if (ret)
+			return ret;
 		seed = (unsigned int)now.tv_nsec ^ (unsigned int)now.tv_sec ^
 			(unsigned int)(uintptr_t)&seed;
 		if (!seed)
@@ -105,28 +120,37 @@ static unsigned int retry_random(void)
 	seed ^= seed << 13;
 	seed ^= seed >> 17;
 	seed ^= seed << 5;
-	return seed;
+	*value = seed;
+	return 0;
 }
 
-static void schedule_retry(struct rd_operation *op)
+static int schedule_retry(struct rd_operation *op)
 {
 	unsigned int delay, initial = op->realm->options.tc_timer ?
 		op->realm->options.tc_timer : RD_RETRY_INITIAL;
 	unsigned int maximum = initial > RD_RETRY_MAX ? initial : RD_RETRY_MAX;
+	unsigned int random;
+	int ret;
 	if (!op->retry_delay)
 		op->retry_delay = initial;
 	else if (op->retry_delay > maximum / 2)
 		op->retry_delay = maximum;
 	else
 		op->retry_delay *= 2;
-	delay = op->retry_delay + retry_random() % (op->retry_delay / 4 + 1);
+	ret = retry_random(&random);
+	if (ret)
+		return ret;
+	delay = op->retry_delay + random % (op->retry_delay / 4 + 1);
 	if (delay > maximum)
 		delay = maximum;
-	clock_gettime(CLOCK_MONOTONIC, &op->retry_at);
+	ret = read_clock(CLOCK_MONOTONIC, &op->retry_at);
+	if (ret)
+		return ret;
 	op->retry_at.tv_sec += delay;
 	op->complete = 0;
 	op->error = 0;
 	op->state = RD_BACKOFF;
+	return 0;
 }
 
 static void *stop_operation(void *data)
@@ -147,10 +171,13 @@ static void *stop_operation(void *data)
 	return NULL;
 }
 
-static void defer_stop(struct rd_operation *op)
+static int defer_stop(struct rd_operation *op)
 {
-	clock_gettime(CLOCK_MONOTONIC, &op->stop_retry_at);
+	int ret = read_clock(CLOCK_MONOTONIC, &op->stop_retry_at);
+	if (ret)
+		return ret;
 	op->stop_retry_at.tv_sec += RD_STOP_RETRY;
+	return 0;
 }
 
 static int start_operation(struct rd_operation *op)
@@ -197,21 +224,28 @@ static void finish_message(struct rd_pending *pending, int retry)
 	free(pending);
 }
 
-static int operation_available(struct rd_operation *op)
+static int operation_available(struct rd_operation *op, int *available)
 {
 	struct fd_list *li;
+	*available = 0;
 	for (li = op->realm->peers.next; li != &op->realm->peers; li = li->next) {
 		struct rd_allowed_peer *peer = li->o;
 		int matched = 0;
-		if (!fd_discovery_has_peer(op->discovery, peer->identity,
-					   strlen(peer->identity), &matched) && matched)
-			return 1;
+		int ret = fd_discovery_has_peer(op->discovery, peer->identity,
+						strlen(peer->identity), &matched);
+		if (ret)
+			return ret;
+		if (matched) {
+			*available = 1;
+			return 0;
+		}
 	}
 	return 0;
 }
 
 static void *worker_main(void *unused)
 {
+	int clock_failed = 0;
 	(void)unused;
 	pthread_mutex_lock(&lock);
 	for (;;) {
@@ -219,10 +253,15 @@ static void *worker_main(void *unused)
 		struct rd_operation *start = NULL, *remove = NULL, *failed = NULL;
 		struct rd_operation *stopped = NULL, *stop_start = NULL;
 		struct rd_pending *ready = NULL;
-		struct timespec now;
+		struct timespec now = { 0, 0 };
 		int timed_wait = 0, poll_pending = 0, retry = 0;
+		int ret;
 
-		clock_gettime(CLOCK_MONOTONIC, &now);
+		ret = read_clock(CLOCK_MONOTONIC, &now);
+		if (ret) {
+			clock_failed = 1;
+			stopping = 1;
+		}
 		for (li = operations.next; li != &operations; li = li->next) {
 			struct rd_operation *op = li->o;
 			int available = 0;
@@ -240,9 +279,18 @@ static void *worker_main(void *unused)
 				/* Only this worker removes operations; do not hold the
 				 * recovery lock while querying the manager. */
 				pthread_mutex_unlock(&lock);
-				available = operation_available(op);
+				ret = operation_available(op, &available);
 				pthread_mutex_lock(&lock);
-				clock_gettime(CLOCK_MONOTONIC, &now);
+				if (!ret) {
+					ret = read_clock(CLOCK_MONOTONIC, &now);
+					if (ret)
+						clock_failed = 1;
+				}
+				if (ret) {
+					stopping = 1;
+					now.tv_sec = 0;
+					now.tv_nsec = 0;
+				}
 			}
 			for (pi = op->pending.next; pi != &op->pending; pi = pi->next) {
 				struct rd_pending *p = pi->o;
@@ -261,7 +309,7 @@ static void *worker_main(void *unused)
 				break;
 			if (op->state == RD_STOPPING) {
 				if ((op->stop_done || !op->stop_started) &&
-				    !before(&now, &op->stop_retry_at)) {
+				    (clock_failed || !before(&now, &op->stop_retry_at))) {
 					if (!op->stop_done) {
 						stop_start = op;
 						break;
@@ -300,11 +348,17 @@ static void *worker_main(void *unused)
 			if (ret) {
 				LOG_E("rt_discover: stop thread join failed for %s application %u: %s",
 				      stopped->realm->name, (unsigned int)stopped->application, strerror(ret));
-				defer_stop(stopped);
+				if (defer_stop(stopped)) {
+					clock_failed = 1;
+					stopping = 1;
+				}
 			} else if (stopped->stop_result) {
 				stopped->stop_started = 0;
 				stopped->stop_done = 0;
-				defer_stop(stopped);
+				if (defer_stop(stopped)) {
+					clock_failed = 1;
+					stopping = 1;
+				}
 			} else if (stopping) {
 				stopped->stop_started = 0;
 				stopped->stop_done = 0;
@@ -321,7 +375,11 @@ static void *worker_main(void *unused)
 			} else {
 				stopped->stop_started = 0;
 				stopped->stop_done = 0;
-				schedule_retry(stopped);
+				if (schedule_retry(stopped)) {
+					stopped->stop_done = 1;
+					clock_failed = 1;
+					stopping = 1;
+				}
 			}
 		} else if (remove || failed) {
 			struct rd_operation *op = remove ? remove : failed;
@@ -337,7 +395,10 @@ static void *worker_main(void *unused)
 				LOG_E("rt_discover: stop thread creation failed for %s application %u: %s",
 				      stop_start->realm->name, (unsigned int)stop_start->application, strerror(ret));
 				stop_start->stop_result = ret;
-				defer_stop(stop_start);
+				if (defer_stop(stop_start)) {
+					clock_failed = 1;
+					stopping = 1;
+				}
 			} else
 				stop_start->stop_started = 1;
 		} else if (start && !stopping) {
@@ -359,7 +420,12 @@ static void *worker_main(void *unused)
 			if (timed_wait) {
 				struct timespec until;
 				/* Recheck monotonic deadlines and peer availability periodically. */
-				clock_gettime(CLOCK_REALTIME, &until);
+				ret = read_clock(CLOCK_REALTIME, &until);
+				if (ret) {
+					clock_failed = 1;
+					stopping = 1;
+					continue;
+				}
 				if (poll_pending)
 					until.tv_nsec += 100000000;
 				else
@@ -401,10 +467,13 @@ static int recover(void *data, struct msg **pmsg)
 	struct rd_pending *pending;
 	struct fd_list *li;
 	struct timespec deadline;
+	int ret;
 	(void)data;
 
-	if (message_key(*pmsg, &realm, &application) ||
-	    clock_gettime(CLOCK_MONOTONIC, &deadline))
+	ret = message_key(*pmsg, &realm, &application);
+	if (ret)
+		return 0;
+	if (read_clock(CLOCK_MONOTONIC, &deadline))
 		return 0;
 	deadline.tv_sec += RD_TIMEOUT;
 	pending = calloc(1, sizeof(*pending));

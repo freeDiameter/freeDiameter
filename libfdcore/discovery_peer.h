@@ -42,9 +42,9 @@ void fd_peer_discovery_notify(struct fd_peer *peer, int status);
  * Non-OPEN attempts leave identity lookup synchronously, allowing the next
  * candidate to be added; callbacks still require caller synchronization. */
 int fd_peer_discovery_cancel(const char *identity, uint64_t token);
-/* Boolean snapshot; lock order peers read lock -> peer state mutex.
- * No caller-owned lock needed and no peer pointer escapes. */
-int fd_peer_discovery_is_open(const char *identity, uint64_t token);
+/* Snapshot OPEN state; returns 0 or an error. Lock order is peers read lock
+ * -> peer state mutex. No caller-owned lock needed and no peer pointer escapes. */
+int fd_peer_discovery_is_open(const char *identity, uint64_t token, int *is_open);
 
 /* Core implementation helpers; check() is called only by the owning PSM. */
 int fd_peer_discovery_check(struct fd_peer *peer, struct cnxctx *cnx);

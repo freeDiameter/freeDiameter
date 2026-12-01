@@ -359,6 +359,7 @@ static int sr_store (void *dbf, gnutls_datum_t key, gnutls_datum_t data)
 	struct sr_store * sto = (struct sr_store *)dbf;
 	struct fd_list * li;
 	struct sr_data * sr;
+	struct sr_data * new_sr = NULL;
 	int match = 0;
 	int ret = 0;
 
@@ -387,23 +388,29 @@ static int sr_store (void *dbf, gnutls_datum_t key, gnutls_datum_t data)
 	}
 
 	/* Create a new entry */
-	CHECK_MALLOC_DO( sr = malloc(sizeof(struct sr_data)), { ret = -1; goto out; } );
-	memset(sr, 0, sizeof(struct sr_data));
+	CHECK_MALLOC_DO( new_sr = malloc(sizeof(struct sr_data)), { ret = -1; goto out; } );
+	memset(new_sr, 0, sizeof(struct sr_data));
 
-	fd_list_init(&sr->chain, sr);
+	fd_list_init(&new_sr->chain, new_sr);
 
-	CHECK_MALLOC_DO( sr->key.data = malloc(key.size), { ret = -1; goto out; } );
-	sr->key.size = key.size;
-	memcpy(sr->key.data, key.data, key.size);
+	CHECK_MALLOC_DO( new_sr->key.data = malloc(key.size), { ret = -1; goto out; } );
+	new_sr->key.size = key.size;
+	memcpy(new_sr->key.data, key.data, key.size);
 
-	CHECK_MALLOC_DO( sr->data.data = malloc(data.size), { ret = -1; goto out; } );
-	sr->data.size = data.size;
-	memcpy(sr->data.data, data.data, data.size);
+	CHECK_MALLOC_DO( new_sr->data.data = malloc(data.size), { ret = -1; goto out; } );
+	new_sr->data.size = data.size;
+	memcpy(new_sr->data.data, data.data, data.size);
 
 	/* Save this new entry in the list, we are done */
-	fd_list_insert_before(li, &sr->chain);
+	fd_list_insert_before(li, &new_sr->chain);
+	new_sr = NULL;
 
 out:
+	if (new_sr) {
+		free(new_sr->key.data);
+		free(new_sr->data.data);
+		free(new_sr);
+	}
 	CHECK_POSIX_DO( pthread_rwlock_unlock(&sto->lock), return -1 );
 	return ret;
 }

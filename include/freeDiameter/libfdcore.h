@@ -103,10 +103,13 @@ int fd_core_start(void);
 int fd_core_waitstartcomplete(void);
 
 /* Initialize shutdown without a forced-exit watchdog (equivalent to timeout -1).
- * Nonblocking once the framework is running; otherwise teardown is synchronous. */
+ * Nonblocking once the framework is running; otherwise teardown is synchronous.
+ * Before the framework is running, do not call concurrently with
+ * fd_core_parseconf() or fd_core_start(). */
 int fd_core_shutdown(void);
 
 /* Initialize shutdown with a total timeout in seconds.
+ * The lifecycle concurrency constraint for fd_core_shutdown() also applies.
  * -1 disables the forced-exit watchdog; 0 requests immediate failure exit.
  * A nonnegative timeout terminates the entire process with EXIT_FAILURE if
  * teardown does not complete, including when this library is embedded.

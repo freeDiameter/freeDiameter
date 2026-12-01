@@ -98,6 +98,7 @@ int fd_ext_term(void);
 
 /* Messages */
 int fd_msg_init(void);
+int fd_sess_reclaim_msg(struct session **session);
 extern struct dict_object * fd_dict_avp_OSI; /* Origin-State-Id */
 extern struct dict_object * fd_dict_cmd_CER; /* Capabilities-Exchange-Request */
 extern struct dict_object * fd_dict_cmd_DWR; /* Device-Watchdog-Request */
@@ -333,7 +334,7 @@ int  fd_psm_start();
 int  fd_psm_begin(struct fd_peer * peer );
 int  fd_psm_terminate(struct fd_peer * peer, char * reason );
 void fd_psm_abord(struct fd_peer * peer );
-void fd_psm_next_timeout(struct fd_peer * peer, int add_random, int delay);
+int fd_psm_next_timeout(struct fd_peer * peer, int add_random, int delay);
 int  fd_psm_events_destroy(struct fd_peer * peer);
 int  fd_peer_event_send(struct fd_peer * peer, int code, size_t datasz, void * data);
 int fd_psm_change_state(struct fd_peer * peer, int new_state);

@@ -96,61 +96,71 @@ static __inline__ int election_result(struct fd_peer * peer)
 static int add_CE_info(struct msg *msg, struct cnxctx * cnx, int isi_tls, int isi_none)
 {
 	struct dict_object * dictobj = NULL;
-	struct avp * avp = NULL;
+	struct avp * avp = NULL, *avp2 = NULL;
 	union avp_value val;
 	struct fd_list *li;
+	uint32_t *array = NULL;
+	int ret = 0;
+
+#define CE_CHECK(_call) CHECK_FCT_DO(_call, { ret = __ret__; goto cleanup; })
 	
 	/* Add the Origin-* AVPs */
-	CHECK_FCT( fd_msg_add_origin ( msg, 1 ) );
+	CE_CHECK( fd_msg_add_origin ( msg, 1 ) );
 	
 	/* Find the model for Host-IP-Address AVP */
-	CHECK_FCT(  fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Host-IP-Address", &dictobj, ENOENT )  );
+	CE_CHECK(  fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Host-IP-Address", &dictobj, ENOENT )  );
 		
 	/* Add the AVP(s) -- not sure what is the purpose... We could probably only add the primary one ? */
 	for (li = fd_g_config->cnf_endpoints.next; li != &fd_g_config->cnf_endpoints; li = li->next) {
 		struct fd_endpoint * ep = (struct fd_endpoint *)li;
-		CHECK_FCT( fd_msg_avp_new ( dictobj, 0, &avp ) );
-		CHECK_FCT( fd_msg_avp_value_encode ( &ep->ss, avp ) );
-		CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+		CE_CHECK( fd_msg_avp_new ( dictobj, 0, &avp ) );
+		CE_CHECK( fd_msg_avp_value_encode ( &ep->ss, avp ) );
+		CE_CHECK( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+		avp = NULL;
 	}
 	
 	/* Vendor-Id, Product-Name, and Firmware-Revision AVPs */
-	CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Vendor-Id", &dictobj, ENOENT )  );
-	CHECK_FCT( fd_msg_avp_new ( dictobj, 0, &avp ) );
+	CE_CHECK( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Vendor-Id", &dictobj, ENOENT )  );
+	CE_CHECK( fd_msg_avp_new ( dictobj, 0, &avp ) );
 	val.u32 = MY_VENDOR_ID;
-	CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
-	CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+	CE_CHECK( fd_msg_avp_setvalue( avp, &val ) );
+	CE_CHECK( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+	avp = NULL;
 	
-	CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Product-Name", &dictobj, ENOENT )  );
-	CHECK_FCT( fd_msg_avp_new ( dictobj, 0, &avp ) );
+	CE_CHECK( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Product-Name", &dictobj, ENOENT )  );
+	CE_CHECK( fd_msg_avp_new ( dictobj, 0, &avp ) );
 	val.os.data = (unsigned char *)FD_PROJECT_NAME;
 	val.os.len = strlen(FD_PROJECT_NAME);
-	CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
-	CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+	CE_CHECK( fd_msg_avp_setvalue( avp, &val ) );
+	CE_CHECK( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+	avp = NULL;
 	
-	CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Firmware-Revision", &dictobj, ENOENT )  );
-	CHECK_FCT( fd_msg_avp_new ( dictobj, 0, &avp ) );
+	CE_CHECK( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Firmware-Revision", &dictobj, ENOENT )  );
+	CE_CHECK( fd_msg_avp_new ( dictobj, 0, &avp ) );
 	val.u32 = (uint32_t)(FD_PROJECT_VERSION_MAJOR * 10000 + FD_PROJECT_VERSION_MINOR * 100 + FD_PROJECT_VERSION_REV);
-	CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
-	CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+	CE_CHECK( fd_msg_avp_setvalue( avp, &val ) );
+	CE_CHECK( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+	avp = NULL;
 	
 	
 	/* Add the Inband-Security-Id AVP if needed */
 	if (isi_tls || isi_none) {
-		CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Inband-Security-Id", &dictobj, ENOENT )  );
+		CE_CHECK( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Inband-Security-Id", &dictobj, ENOENT )  );
 		
 		if (isi_none) {
-			CHECK_FCT( fd_msg_avp_new ( dictobj, 0, &avp ) );
+			CE_CHECK( fd_msg_avp_new ( dictobj, 0, &avp ) );
 			val.u32 = ACV_ISI_NO_INBAND_SECURITY;
-			CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
-			CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+			CE_CHECK( fd_msg_avp_setvalue( avp, &val ) );
+			CE_CHECK( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+			avp = NULL;
 		}
 		
 		if (isi_tls) {
-			CHECK_FCT( fd_msg_avp_new ( dictobj, 0, &avp ) );
+			CE_CHECK( fd_msg_avp_new ( dictobj, 0, &avp ) );
 			val.u32 = ACV_ISI_TLS;
-			CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
-			CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+			CE_CHECK( fd_msg_avp_setvalue( avp, &val ) );
+			CE_CHECK( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+			avp = NULL;
 		}
 	}
 	
@@ -160,77 +170,91 @@ static int add_CE_info(struct msg *msg, struct cnxctx * cnx, int isi_tls, int is
 		struct dict_object * dictobj_acct = NULL;
 		struct dict_object * dictobj_vid = NULL;
 		
-		CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Vendor-Specific-Application-Id", &dictobj, ENOENT )  );
-		CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Vendor-Id", &dictobj_vid, ENOENT )  );
-		CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Auth-Application-Id", &dictobj_auth, ENOENT )  );
-		CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Acct-Application-Id", &dictobj_acct, ENOENT )  );
+		CE_CHECK( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Vendor-Specific-Application-Id", &dictobj, ENOENT )  );
+		CE_CHECK( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Vendor-Id", &dictobj_vid, ENOENT )  );
+		CE_CHECK( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Auth-Application-Id", &dictobj_auth, ENOENT )  );
+		CE_CHECK( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Acct-Application-Id", &dictobj_acct, ENOENT )  );
 		
 		for (li = fd_g_config->cnf_apps.next; li != &fd_g_config->cnf_apps; li = li->next) {
 			struct fd_app * a = (struct fd_app *)(li);
 
 			if (a->flags.auth) {
-				CHECK_FCT( fd_msg_avp_new ( dictobj_auth, 0, &avp ) );
+				CE_CHECK( fd_msg_avp_new ( dictobj_auth, 0, &avp ) );
 				val.u32 = a->appid;
-				CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
+				CE_CHECK( fd_msg_avp_setvalue( avp, &val ) );
 				if (a->vndid != 0) {
-					struct avp * avp2 = NULL;
-					CHECK_FCT( fd_msg_avp_new ( dictobj, 0, &avp2 ) );
-					CHECK_FCT( fd_msg_avp_add( avp2, MSG_BRW_LAST_CHILD, avp ) );
+					CE_CHECK( fd_msg_avp_new ( dictobj, 0, &avp2 ) );
+					CE_CHECK( fd_msg_avp_add( avp2, MSG_BRW_LAST_CHILD, avp ) );
 					avp = avp2;
-					CHECK_FCT( fd_msg_avp_new ( dictobj_vid, 0, &avp2 ) );
+					avp2 = NULL;
+					CE_CHECK( fd_msg_avp_new ( dictobj_vid, 0, &avp2 ) );
 					val.u32 = a->vndid;
-					CHECK_FCT( fd_msg_avp_setvalue( avp2, &val ) );
-					CHECK_FCT( fd_msg_avp_add( avp, MSG_BRW_LAST_CHILD, avp2 ) );
+					CE_CHECK( fd_msg_avp_setvalue( avp2, &val ) );
+					CE_CHECK( fd_msg_avp_add( avp, MSG_BRW_LAST_CHILD, avp2 ) );
+					avp2 = NULL;
 				}
-				CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+				CE_CHECK( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+				avp = NULL;
 			}
 			if (a->flags.acct) {
-				CHECK_FCT( fd_msg_avp_new ( dictobj_acct, 0, &avp ) );
+				CE_CHECK( fd_msg_avp_new ( dictobj_acct, 0, &avp ) );
 				val.u32 = a->appid;
-				CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
+				CE_CHECK( fd_msg_avp_setvalue( avp, &val ) );
 				if (a->vndid != 0) {
-					struct avp * avp2 = NULL;
-					CHECK_FCT( fd_msg_avp_new ( dictobj, 0, &avp2 ) );
-					CHECK_FCT( fd_msg_avp_add( avp2, MSG_BRW_LAST_CHILD, avp ) );
+					CE_CHECK( fd_msg_avp_new ( dictobj, 0, &avp2 ) );
+					CE_CHECK( fd_msg_avp_add( avp2, MSG_BRW_LAST_CHILD, avp ) );
 					avp = avp2;
-					CHECK_FCT( fd_msg_avp_new ( dictobj_vid, 0, &avp2 ) );
+					avp2 = NULL;
+					CE_CHECK( fd_msg_avp_new ( dictobj_vid, 0, &avp2 ) );
 					val.u32 = a->vndid;
-					CHECK_FCT( fd_msg_avp_setvalue( avp2, &val ) );
-					CHECK_FCT( fd_msg_avp_add( avp, MSG_BRW_LAST_CHILD, avp2 ) );
+					CE_CHECK( fd_msg_avp_setvalue( avp2, &val ) );
+					CE_CHECK( fd_msg_avp_add( avp, MSG_BRW_LAST_CHILD, avp2 ) );
+					avp2 = NULL;
 				}
-				CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+				CE_CHECK( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+				avp = NULL;
 			}
 		}
 		
 		/* do not forget the relay application */
 		if (! fd_g_config->cnf_flags.no_fwd) {
-			CHECK_FCT( fd_msg_avp_new ( dictobj_auth, 0, &avp ) );
+			CE_CHECK( fd_msg_avp_new ( dictobj_auth, 0, &avp ) );
 			val.u32 = AI_RELAY;
-			CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
-			CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+			CE_CHECK( fd_msg_avp_setvalue( avp, &val ) );
+			CE_CHECK( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+			avp = NULL;
 		}
 	}
 	
 	/* Add the list of supported vendors */
 	{
-		uint32_t * array = fd_dict_get_vendorid_list(fd_g_config->cnf_dict);
+		array = fd_dict_get_vendorid_list(fd_g_config->cnf_dict);
 		if (array) {
 			int i = 0;
-			CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Supported-Vendor-Id", &dictobj, ENOENT )  );
+			CE_CHECK( fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Supported-Vendor-Id", &dictobj, ENOENT )  );
 			
 			while (array[i] != 0) {
-				CHECK_FCT( fd_msg_avp_new ( dictobj, 0, &avp ) );
+				CE_CHECK( fd_msg_avp_new ( dictobj, 0, &avp ) );
 				val.u32 = array[i];
-				CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
-				CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+				CE_CHECK( fd_msg_avp_setvalue( avp, &val ) );
+				CE_CHECK( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+				avp = NULL;
 				i++;
 			}
 			
 			free(array);
+			array = NULL;
 		}
 	}
 	
-	return 0;
+cleanup:
+	if (avp2)
+		fd_msg_free(avp2);
+	if (avp)
+		fd_msg_free(avp);
+	free(array);
+#undef CE_CHECK
+	return ret;
 }
 
 /* Remove any information saved from a previous CER/CEA exchange */
@@ -638,7 +662,7 @@ static int to_waitcea(struct fd_peer * peer, struct cnxctx * cnx)
 	
 	/* Change state and reset the timer */
 	CHECK_FCT( fd_psm_change_state(peer, STATE_WAITCEA) );
-	fd_psm_next_timeout(peer, 0, CEA_TIMEOUT);
+	CHECK_FCT( fd_psm_next_timeout(peer, 0, CEA_TIMEOUT) );
 	
 	return 0;
 }
@@ -783,7 +807,7 @@ int fd_p_ce_msgrcv(struct msg ** msg, int req, struct fd_peer * peer)
 			/* Retry later */
 			fd_hook_call(HOOK_PEER_CONNECT_FAILED, *msg, peer, "Remote peer is too busy", NULL);
 			fd_psm_cleanup(peer, 0);
-			fd_psm_next_timeout(peer, 0, 300);
+			CHECK_FCT( fd_psm_next_timeout(peer, 0, 300) );
 			return 0;
 		
 		case ER_ELECTION_LOST:
@@ -835,7 +859,7 @@ int fd_p_ce_msgrcv(struct msg ** msg, int req, struct fd_peer * peer)
 		CHECK_FCT( fd_p_dw_reopen(peer) );
 	} else {
 		fd_psm_change_state(peer, STATE_OPEN );
-		fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw);
+		CHECK_FCT( fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw) );
 	}
 	
 	return 0;
@@ -1067,7 +1091,7 @@ int fd_p_ce_process_receiver(struct fd_peer * peer)
 		} else {
 
 			fd_psm_change_state(peer, STATE_OPEN );
-			fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw);
+			CHECK_FCT( fd_psm_next_timeout(peer, 1, peer->p_hdr.info.config.pic_twtimer ?: fd_g_config->cnf_timer_tw) );
 		}
 	}
 	
