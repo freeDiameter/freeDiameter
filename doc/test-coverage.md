@@ -20,7 +20,7 @@ unless explicitly enabled.
 | `testostr` | Octet-string hashing and Diameter identity operations. |
 | `testfifo` | FIFO operations, timeouts, concurrent access, cancellation, thresholds, and queue limits, including waking blocked producers when limits change. |
 | `testpeers` | Peer creation, identity lookup, forced-disconnect peer lifetime, and opt-in loopback listener configuration and filtering. |
-| `test_peer_failures` | Injected clock failures in peer timers and expiry updates, TCP socket cleanup after a socket-option failure, and message cleanup when an OPEN state transition fails. It does not establish a connection. |
+| `test_peer_failures` | Injected clock failures in peer timers and expiry updates, expiry-list locking during peer destruction (including a concurrent expiry-thread stress case), TCP socket cleanup after a socket-option failure, and message cleanup when an OPEN state transition fails. It does not establish a connection. |
 | `test_tls_list_failures` | With mocked GnuTLS imports and insertion counts, checks that CA and CRL configuration rejects incomplete or failed trust-list insertion. It does not verify actual certificates or CRLs. |
 | `testdict` | Dictionary objects, searches, rules, and deletion. |
 | `testmesg` | Message and AVP construction, serialization, parsing, dictionary and rule validation, and answers. |

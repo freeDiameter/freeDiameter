@@ -328,6 +328,7 @@ void fd_peer_failover_msg(struct fd_peer * peer);
 int fd_p_expi_init(void);
 int fd_p_expi_fini(void);
 int fd_p_expi_update(struct fd_peer * peer );
+int fd_p_expi_remove(struct fd_peer * peer);
 
 /* Peer state machine */
 int  fd_psm_start();

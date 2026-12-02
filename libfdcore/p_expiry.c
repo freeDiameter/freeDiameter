@@ -215,3 +215,15 @@ int fd_p_expi_update(struct fd_peer * peer )
 	return 0;
 }
 
+/* Remove a peer from the expiry list. */
+int fd_p_expi_remove(struct fd_peer * peer)
+{
+	TRACE_ENTRY("%p", peer);
+	CHECK_PARAMS( CHECK_PEER(peer) );
+
+	CHECK_POSIX( pthread_mutex_lock(&exp_mtx) );
+	fd_list_unlink(&peer->p_expiry);
+	CHECK_POSIX( pthread_mutex_unlock(&exp_mtx) );
+	return 0;
+}
+

@@ -654,10 +654,11 @@ int fd_peer_free(struct fd_peer ** ptr)
 	TRACE_ENTRY("%p", ptr);
 	CHECK_PARAMS(ptr);
 	p = *ptr;
-	*ptr = NULL;
 	CHECK_PARAMS(p);
 	
 	CHECK_PARAMS( FD_IS_LIST_EMPTY(&p->p_hdr.chain) );
+	CHECK_FCT(fd_p_expi_remove(p));
+	*ptr = NULL;
 	
 	free_null(p->p_hdr.info.pi_diamid);
 	
@@ -674,7 +675,6 @@ int fd_peer_free(struct fd_peer ** ptr)
 	free_null(p->p_discovery);
 	free_null(p->p_discovery_realm);
 	
-	fd_list_unlink(&p->p_expiry);
 	fd_list_unlink(&p->p_actives);
 	
 	CHECK_FCT_DO( fd_fifo_del(&p->p_tosend), /* continue */ );

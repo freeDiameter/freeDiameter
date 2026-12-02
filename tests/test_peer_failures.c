@@ -94,6 +94,117 @@ static int mock_msg_free(struct msg *msg)
 #undef setsockopt
 #undef clock_gettime
 
+struct peer_free_test {
+	struct fd_peer *peer;
+	pthread_mutex_t mutex;
+	pthread_cond_t cond;
+	int started;
+	int finished;
+	int result;
+};
+
+static void *peer_free_test_thread(void *arg)
+{
+	struct peer_free_test *test = arg;
+
+	CHECK(0, pthread_mutex_lock(&test->mutex));
+	test->started = 1;
+	CHECK(0, pthread_cond_signal(&test->cond));
+	CHECK(0, pthread_mutex_unlock(&test->mutex));
+
+	test->result = fd_peer_free(&test->peer);
+
+	CHECK(0, pthread_mutex_lock(&test->mutex));
+	test->finished = 1;
+	CHECK(0, pthread_cond_signal(&test->cond));
+	CHECK(0, pthread_mutex_unlock(&test->mutex));
+	return NULL;
+}
+
+static void test_peer_free_expiry_lock(void)
+{
+	struct peer_free_test test;
+	struct timespec deadline;
+	pthread_t thread;
+	int wait_result = 0;
+
+	memset(&test, 0, sizeof(test));
+	CHECK(0, fd_peer_alloc(&test.peer));
+	test.peer->p_hdr.info.config.pic_flags.exp = 1;
+	test.peer->p_hdr.info.config.pic_lft = 60;
+	CHECK(0, fd_p_expi_update(test.peer));
+	CHECK(&exp_list, test.peer->p_expiry.head);
+	CHECK(0, pthread_mutex_init(&test.mutex, NULL));
+	CHECK(0, pthread_cond_init(&test.cond, NULL));
+
+	CHECK(0, pthread_mutex_lock(&exp_mtx));
+	CHECK(0, pthread_create(&thread, NULL, peer_free_test_thread, &test));
+	CHECK(0, pthread_mutex_lock(&test.mutex));
+	while (!test.started)
+		CHECK(0, pthread_cond_wait(&test.cond, &test.mutex));
+	CHECK(0, clock_gettime(CLOCK_REALTIME, &deadline));
+	deadline.tv_sec++;
+	while (!test.finished && wait_result == 0)
+		wait_result = pthread_cond_timedwait(&test.cond, &test.mutex, &deadline);
+	CHECK(ETIMEDOUT, wait_result);
+	CHECK(0, pthread_mutex_unlock(&test.mutex));
+	CHECK(0, pthread_mutex_unlock(&exp_mtx));
+
+	CHECK(0, pthread_join(thread, NULL));
+	CHECK(0, test.result);
+	CHECK(1, test.peer == NULL);
+	CHECK(1, FD_IS_LIST_EMPTY(&exp_list));
+	CHECK(0, pthread_cond_destroy(&test.cond));
+	CHECK(0, pthread_mutex_destroy(&test.mutex));
+}
+
+#define EXPIRY_RACE_PEERS 2000
+
+struct expiry_race_test {
+	struct fd_peer *peers[EXPIRY_RACE_PEERS];
+	int inserted;
+};
+
+/* Frees each peer as soon as it is linked, like the garbage collector does with zombie peers. */
+static void *expiry_race_free_thread(void *arg)
+{
+	struct expiry_race_test *test = arg;
+	int i;
+
+	for (i = 0; i < EXPIRY_RACE_PEERS; i++) {
+		while (__atomic_load_n(&test->inserted, __ATOMIC_ACQUIRE) <= i)
+			sched_yield();
+		CHECK(0, fd_peer_free(&test->peers[i]));
+	}
+	return NULL;
+}
+
+/* Run the real expiry thread while expiry nodes are inserted and freed concurrently.
+ * Peers are inserted with decreasing timeouts so each one becomes the list head and wakes the expiry
+ * thread. Without synchronization in fd_peer_free, ThreadSanitizer reports the race from the issue
+ * (and the expiry thread may crash on a torn or freed list head). */
+static void test_expiry_free_race(void)
+{
+	static struct expiry_race_test test;
+	pthread_t expiry, freer;
+	int i;
+
+	for (i = 0; i < EXPIRY_RACE_PEERS; i++) {
+		CHECK(0, fd_peer_alloc(&test.peers[i]));
+		test.peers[i]->p_hdr.info.config.pic_flags.exp = 1;
+		test.peers[i]->p_hdr.info.config.pic_lft = 1000000 - i;
+	}
+	CHECK(0, pthread_create(&expiry, NULL, exp_th_fct, NULL));
+	CHECK(0, pthread_create(&freer, NULL, expiry_race_free_thread, &test));
+	for (i = 0; i < EXPIRY_RACE_PEERS; i++) {
+		CHECK(0, fd_p_expi_update(test.peers[i]));
+		__atomic_store_n(&test.inserted, i + 1, __ATOMIC_RELEASE);
+	}
+	CHECK(0, pthread_join(freer, NULL));
+	CHECK(0, fd_thr_term(&expiry));
+	CHECK(1, FD_IS_LIST_EMPTY(&exp_list));
+}
+
 static void test_failed_open_transition(void)
 {
 	struct fd_peer *peer = NULL;
@@ -155,6 +266,8 @@ int main(int argc, char *argv[])
 	CHECK(EBADF, error);
 
 	test_failed_open_transition();
+	test_peer_free_expiry_lock();
+	test_expiry_free_race();
 
 	PASSTEST();
 }
