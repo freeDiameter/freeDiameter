@@ -19,6 +19,16 @@ extension. Use absolute paths when the working directory is uncertain.
 The installed locations are configurable with CMake; inspect the cache rather
 than assuming a distribution's paths.
 
+`AllowLoopbackListenOn` opts in to explicitly configured loopback listeners
+and advertises them to peers; it is intended for same-host setups.
+Without it, loopback `ListenOn` addresses are ignored. IPv6 link-local
+`ListenOn` addresses are also ignored, even with this option. Link-local
+addresses require a local interface scope, which endpoint comparison does
+not currently distinguish and Diameter `Host-IP-Address` cannot convey.
+If no usable `ListenOn` remains, the daemon can listen on all addresses
+instead, so do not use an ignored address to restrict network exposure.
+See the sample for configuration and the separate `PrivateListenOn` option.
+
 ## Peers and transport security
 
 `ConnectPeer` configures a maintained outgoing connection and authorizes the

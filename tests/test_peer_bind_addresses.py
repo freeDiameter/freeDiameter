@@ -1,5 +1,6 @@
 import ctypes
 import ctypes.util
+import errno
 import signal
 import socket
 import subprocess
@@ -159,6 +160,129 @@ def test_tcp_private_listener(directory):
         terminate(process, log)
 
 
+def read_exact(sock, length):
+    data = b""
+    while len(data) < length:
+        part = sock.recv(length - len(data))
+        if not part:
+            raise AssertionError("connection closed before complete Diameter message")
+        data += part
+    return data
+
+
+def check_cer_address(connection, expected):
+    connection.settimeout(10)
+    header = read_exact(connection, 20)
+    length = int.from_bytes(header[1:4], "big")
+    if (header[0] != 1 or not header[4] & 0x80 or
+            int.from_bytes(header[5:8], "big") != 257 or length < 20):
+        raise AssertionError("expected a Diameter CER")
+    body = read_exact(connection, length - 20)
+    addresses = []
+    offset = 0
+    while offset < len(body):
+        if len(body) - offset < 8:
+            raise AssertionError("truncated CER AVP")
+        code = int.from_bytes(body[offset:offset + 4], "big")
+        flags = body[offset + 4]
+        avp_length = int.from_bytes(body[offset + 5:offset + 8], "big")
+        header_length = 12 if flags & 0x80 else 8
+        if avp_length < header_length or offset + avp_length > len(body):
+            raise AssertionError("invalid CER AVP length")
+        if code == 257 and not flags & 0x80:
+            addresses.append(body[offset + header_length:offset + avp_length])
+        offset += (avp_length + 3) & ~3
+    if addresses != [expected]:
+        raise AssertionError("unexpected CER Host-IP-Address values: %r" % addresses)
+
+
+def test_tcp_loopback_listener(directory):
+    public = local_ipv4_address()
+    port = free_listener_port(public, socket.IPPROTO_TCP, "127.0.0.2")
+    peer = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    peer.bind(("127.0.0.1", 0))
+    peer.listen(1)
+    config = ('Identity = "listener-test.localdomain";\n'
+              'Realm = "localdomain";\n'
+              'Port = %d;\nSecPort = 0;\nNo_IPv6;\nNo_SCTP;\n'
+              'ListenOn = "127.0.0.2";\nAllowLoopbackListenOn;\n'
+              'ConnectPeer = "bind-server.localdomain" { No_TLS; No_SCTP; '
+              'ConnectTo = "127.0.0.1"; Port = %d; TcTimer = 1; };\n'
+              % (port, peer.getsockname()[1]))
+    process, log, log_path = start_daemon(config, directory)
+    try:
+        peer.settimeout(15)
+        connection, _ = peer.accept()
+        try:
+            check_cer_address(connection, b"\x00\x01" + socket.inet_aton("127.0.0.2"))
+
+            client = wait_for_connection("127.0.0.2", port, process, log_path, socket.IPPROTO_TCP)
+            client.close()
+            client = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                client.settimeout(1)
+                result = client.connect_ex((public, port))
+                if result != errno.ECONNREFUSED:
+                    raise AssertionError("unexpected non-loopback TCP connection result: %d" % result)
+            finally:
+                client.close()
+        finally:
+            connection.close()
+    finally:
+        terminate(process, log)
+        peer.close()
+
+
+def test_tcp_ipv6_loopback_listener(directory):
+    try:
+        probe = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        try:
+            probe.bind(("::1", 0))
+            port = probe.getsockname()[1]
+        finally:
+            probe.close()
+    except OSError as error:
+        if error.errno not in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT, errno.EADDRNOTAVAIL):
+            raise
+        print("Skipping IPv6 loopback listener: %s" % error, file=sys.stderr)
+        return
+    peer = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    peer.bind(("::1", 0))
+    peer.listen(1)
+    config = ('Identity = "listener-test.localdomain";\n'
+              'Realm = "localdomain";\n'
+              'Port = %d;\nSecPort = 0;\nNo_IP;\nNo_SCTP;\n'
+              'AllowLoopbackListenOn;\nListenOn = "::1";\n'
+              'ConnectPeer = "bind-server.localdomain" { No_TLS; No_SCTP; '
+              'ConnectTo = "::1"; Port = %d; TcTimer = 1; };\n'
+              % (port, peer.getsockname()[1]))
+    process, log, log_path = start_daemon(config, directory)
+    try:
+        peer.settimeout(15)
+        connection, _ = peer.accept()
+        try:
+            check_cer_address(connection, b"\x00\x02" + socket.inet_pton(socket.AF_INET6, "::1"))
+        finally:
+            connection.close()
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                raise AssertionError("freeDiameterd exited:\n%s" % log_path.read_text(errors="replace"))
+            client = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+            try:
+                client.settimeout(1)
+                if client.connect_ex(("::1", port)) == 0:
+                    return
+            finally:
+                client.close()
+            time.sleep(0.05)
+        raise AssertionError("IPv6 loopback listener did not start:\n%s" %
+                             log_path.read_text(errors="replace"))
+    finally:
+        terminate(process, log)
+        peer.close()
+
+
 def wait_for_sctp_accept(listener, process, log_path):
     listener.settimeout(0.25)
     deadline = time.monotonic() + 15
@@ -275,6 +399,37 @@ def test_sctp_private_listener_addresses(directory, protocol):
         terminate(process, log)
 
 
+def test_sctp_loopback_listener(directory, protocol):
+    if not ctypes.util.find_library("sctp"):
+        print("Skipping SCTP address-list check: libsctp is unavailable", file=sys.stderr)
+        return
+    public = local_ipv4_address()
+    port = free_listener_port(public, protocol, "127.0.0.2")
+    config = ('Identity = "listener-test.localdomain";\n'
+              'Realm = "localdomain";\n'
+              'Port = %d;\nSecPort = 0;\nNo_IPv6;\nNo_TCP;\n'
+              'AllowLoopbackListenOn;\nListenOn = "127.0.0.2";\n' % port)
+    process, log, log_path = start_daemon(config, directory)
+    try:
+        client = wait_for_sctp_connection("127.0.0.2", port, process, log_path, protocol)
+        try:
+            advertised = sctp_peer_addresses(client)
+            if advertised != ["127.0.0.2"]:
+                raise AssertionError("unexpected SCTP listener addresses: %s" % advertised)
+        finally:
+            client.close()
+        client = socket.socket(socket.AF_INET, socket.SOCK_STREAM, protocol)
+        try:
+            client.settimeout(1)
+            result = client.connect_ex((public, port))
+            if result != errno.ECONNREFUSED:
+                raise AssertionError("unexpected non-loopback SCTP connection result: %d" % result)
+        finally:
+            client.close()
+    finally:
+        terminate(process, log)
+
+
 rejected(base_config('PrivateListenOn = "127.0.0.2";'),
          "PrivateListenOn requires at least one explicit ListenOn endpoint.")
 rejected(base_config('ListenOn = "192.0.2.1"; '
@@ -296,6 +451,8 @@ with tempfile.TemporaryDirectory(dir=Path(build_dir) / "tests") as temporary:
     directory = Path(temporary)
     test_tcp_source_address(directory)
     test_tcp_private_listener(directory)
+    test_tcp_loopback_listener(directory)
+    test_tcp_ipv6_loopback_listener(directory)
     if sctp_disabled.lower() not in ("1", "on", "true"):
         try:
             protocol = getattr(socket, "IPPROTO_SCTP", None)
@@ -308,3 +465,4 @@ with tempfile.TemporaryDirectory(dir=Path(build_dir) / "tests") as temporary:
         else:
             test_sctp_source_address(directory, protocol)
             test_sctp_private_listener_addresses(directory, protocol)
+            test_sctp_loopback_listener(directory, protocol)

@@ -64,6 +64,69 @@ static int parse_peer_configuration(const char *text)
 	return ret;
 }
 
+static void test_loopback_listenon(void)
+{
+	struct fd_list *li;
+	struct fd_endpoint *ep;
+	struct sockaddr_in discovered;
+	int count;
+
+	CHECK(0, parse_peer_configuration(
+		"ListenOn = \"127.0.0.1\"; ListenOn = \"::1\";"));
+	CHECK(1, FD_IS_LIST_EMPTY(&fd_g_config->cnf_endpoints));
+
+	CHECK(0, parse_peer_configuration(
+		"ListenOn = \"127.0.0.1\"; ListenOn = \"::1\"; "
+		"ListenOn = \"127.0.0.1\"; AllowLoopbackListenOn; "
+		"ListenOn = \"0.0.0.0\"; ListenOn = \"224.0.0.1\"; "
+		"ListenOn = \"::\"; ListenOn = \"ff02::1\"; "
+		"ListenOn = \"fe80::1\"; ListenOn = \"fec0::1\";"));
+	count = 0;
+	for (li = fd_g_config->cnf_endpoints.next; li != &fd_g_config->cnf_endpoints; li = li->next) {
+		ep = (struct fd_endpoint *)li;
+		CHECK(1, (ep->flags & EP_FL_CONF) != 0);
+		if (ep->sa.sa_family == AF_INET) {
+			CHECK(1, IN_IS_ADDR_LOOPBACK(&ep->sin.sin_addr));
+		} else {
+			CHECK(AF_INET6, ep->sa.sa_family);
+			CHECK(1, IN6_IS_ADDR_LOOPBACK(&ep->sin6.sin6_addr));
+		}
+		count++;
+	}
+	CHECK(2, count);
+	CHECK(0, fd_ep_filter(&fd_g_config->cnf_endpoints, 0));
+
+	CHECK(0, parse_peer_configuration(
+		"ListenOn = \"192.0.2.1\"; ListenOn = \"127.0.0.1\"; AllowLoopbackListenOn;"));
+	count = 0;
+	for (li = fd_g_config->cnf_endpoints.next; li != &fd_g_config->cnf_endpoints; li = li->next)
+		count++;
+	CHECK(2, count);
+	CHECK(0, fd_ep_filter(&fd_g_config->cnf_endpoints, 0));
+
+	CHECK(0, parse_peer_configuration("AllowLoopbackListenOn; ListenOn = \"127.0.0.2\";"));
+	CHECK(0, FD_IS_LIST_EMPTY(&fd_g_config->cnf_endpoints));
+	CHECK(0, fd_ep_filter(&fd_g_config->cnf_endpoints, 0));
+	CHECK(1, parse_peer_configuration("AllowLoopbackListenOn; ListenOn = \"127.0.0.1\"; invalid;") != 0);
+	CHECK(0, parse_peer_configuration("ListenOn = \"127.0.0.1\";"));
+	CHECK(1, FD_IS_LIST_EMPTY(&fd_g_config->cnf_endpoints));
+	CHECK(1, parse_peer_configuration("ListenOn = \"127.0.0.1\"; Port = 99999;") != 0);
+	CHECK(0, parse_peer_configuration("ListenOn = \"127.0.0.2\"; AllowLoopbackListenOn;"));
+	CHECK(0, FD_IS_LIST_EMPTY(&fd_g_config->cnf_endpoints));
+	ep = (struct fd_endpoint *)fd_g_config->cnf_endpoints.next;
+	CHECK(1, ep->chain.next == &fd_g_config->cnf_endpoints);
+	CHECK(1, inet_pton(AF_INET, "127.0.0.2", &discovered.sin_addr));
+	CHECK(0, memcmp(&ep->sin.sin_addr, &discovered.sin_addr, sizeof(discovered.sin_addr)));
+	CHECK(0, fd_ep_filter(&fd_g_config->cnf_endpoints, 0));
+
+	memset(&discovered, 0, sizeof(discovered));
+	discovered.sin_family = AF_INET;
+	CHECK(1, inet_pton(AF_INET, "127.0.0.1", &discovered.sin_addr));
+	CHECK(0, fd_ep_add_merge(&fd_g_config->cnf_endpoints, (sSA *)&discovered,
+		sizeof(discovered), EP_FL_DISC));
+	CHECK(1, FD_IS_LIST_EMPTY(&fd_g_config->cnf_endpoints));
+}
+
 static void test_sctp_security_configuration(void)
 {
 	struct peer_hdr *peer;
@@ -399,6 +462,7 @@ int main(int argc, char *argv[])
 	umask(077);
 	/* First, initialize the daemon modules */
 	INIT_FD();
+	test_loopback_listenon();
 #ifndef DIAMID_IDNA_IGNORE
 	{
 		struct peer_info inf;

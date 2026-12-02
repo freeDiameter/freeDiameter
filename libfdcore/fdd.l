@@ -261,6 +261,7 @@ nomatch:
 (?i:"OutgoingQueueLimit")	{ return QOUTLIMIT; }
 (?i:"LocalQueueLimit")	{ return QLOCALLIMIT; }
 (?i:"ListenOn")		{ return LISTENON; }
+(?i:"AllowLoopbackListenOn") { return ALLOWLOOPBACKLISTENON; }
 (?i:"PrivateListenOn")	{ return PRIVATELISTENON; }
 (?i:"ThreadsPerServer")	{ return THRPERSRV; }
 (?i:"ProcessingPeersPattern")	{ return PROCESSINGPEERSPATTERN; }
