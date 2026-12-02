@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2015, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -57,6 +57,7 @@ int redir_fwd_cb(void * cbdata, struct msg ** msg)
 	DiamId_t nh;
 	size_t   nhlen;
 	int nbrh = 0;
+	int ret = 0;
 	struct redir_entry * entry;
 
 	TRACE_ENTRY("%p %p", cbdata, msg);
@@ -230,9 +231,6 @@ int redir_fwd_cb(void * cbdata, struct msg ** msg)
 		goto out;
 	}
 
-	/* From this point, we will re-send the query to a different peer, so stop forwarding the answer here */
-	*msg = NULL;
-
 	/* Get the query's routing data & add the new error */
 	CHECK_FCT( fd_msg_answ_getq(m, &q) );
 	CHECK_FCT( fd_msg_rt_get(q, &rtd) );
@@ -240,7 +238,10 @@ int redir_fwd_cb(void * cbdata, struct msg ** msg)
 	CHECK_FCT( fd_rtd_error_add(rtd, nh, nhlen, a_oh->os.data, a_oh->os.len, a_rc->u32, NULL, NULL) );
 
 	/* Create a redir_rule  */
-	CHECK_FCT( redir_entry_new(&entry, &task.rh, task.rhu, q, nh, nhlen, a_oh->os.data, a_oh->os.len) );
+	CHECK_FCT_DO( redir_entry_new(&entry, &task.rh, task.rhu, q, nh, nhlen, a_oh->os.data, a_oh->os.len), { ret = __ret__; goto out; } );
+
+	/* From this point, we will re-send the query to a different peer, so stop forwarding the answer here */
+	*msg = NULL;
 
 	CHECK_POSIX(  pthread_mutex_lock(&redir_exp_peer_lock)  );
 	/* Insert in the split list */
@@ -266,7 +267,6 @@ out:
 		free(h);
 	}
 
-	return 0;
-
+	return ret;
 }
 

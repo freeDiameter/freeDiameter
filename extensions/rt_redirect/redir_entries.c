@@ -3,7 +3,7 @@
 * Authors: Sebastien Decugis <sdecugis@freediameter.net>						 *
 * and Thomas Klausner <tk@giga.or.at>									 *
 *													 *
-* Copyright (c) 2011, 2014, WIDE Project and NICT							 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -83,6 +83,7 @@ int redir_entry_fini()
 
 	/* Empty all entries */
 	CHECK_POSIX_DO( pthread_mutex_lock(&redir_exp_peer_lock),   );
+	redir_exp_fini();
 	for (i = 0; i <= H_U_MAX; i++) {
 		CHECK_POSIX_DO( pthread_rwlock_wrlock( &redirects_usages[i].lock), );
 		switch(i) {
@@ -112,8 +113,9 @@ int redir_entry_fini()
 int redir_entry_new(struct redir_entry ** e, struct fd_list * targets, uint32_t rhu, struct msg * qry, DiamId_t nh, size_t nhlen, os0_t oh, size_t ohlen)
 {
 	struct redir_entry * entry = NULL;
-	os0_t s;
+	os0_t s, key = NULL;
 	size_t l;
+	int ret;
 
 	TRACE_ENTRY("%p %p %d %p %p %zd %p %zd", e, targets, rhu, qry, nh, nhlen, oh, ohlen)
 	ASSERT(e && targets && (rhu <= H_U_MAX) && qry && nh && nhlen && oh && ohlen);
@@ -123,11 +125,10 @@ int redir_entry_new(struct redir_entry ** e, struct fd_list * targets, uint32_t 
 
 	entry->eyec = REDIR_ENTRY_EYEC;
 
-	CHECK_MALLOC( entry->from.s = os0dup(nh, nhlen) );
+	CHECK_MALLOC_DO( entry->from.s = os0dup(nh, nhlen), { ret = __ret__; goto error; } );
 	entry->from.l = nhlen;
 
 	fd_list_init(&entry->target_peers_list, entry);
-	fd_list_move_end(&entry->target_peers_list, targets);
 
 	fd_list_init(&entry->exp_list, entry);
 
@@ -144,15 +145,15 @@ int redir_entry_new(struct redir_entry ** e, struct fd_list * targets, uint32_t 
 			{
 				/* There is a good chance that the session is already cached in the message, so retrieve it */
 				struct session * sess;
-				CHECK_FCT( fd_msg_sess_get(fd_g_config->cnf_dict, qry, &sess, NULL) );
+				CHECK_FCT_DO( fd_msg_sess_get(fd_g_config->cnf_dict, qry, &sess, NULL), { ret = __ret__; goto error; } );
 				if (!sess) {
 					TRACE_DEBUG(INFO, "Received a Redirect indication with usage ALL_SESSION but no Session-Id AVP in the message, defaulting to DONT_CACHE");
 					entry->type = DONT_CACHE;
 					entry->data.message.msg = qry;
 					break;
 				}
-				CHECK_FCT( fd_sess_getsid(sess, &s, &l) );
-				CHECK_MALLOC( entry->data.session.s = os0dup(s, l) );
+				CHECK_FCT_DO( fd_sess_getsid(sess, &s, &l), { ret = __ret__; goto error; } );
+				CHECK_MALLOC_DO( key = entry->data.session.s = os0dup(s, l), { ret = __ret__; goto error; } );
 				entry->data.session.l = l;
 			}
 			break;
@@ -162,15 +163,15 @@ int redir_entry_new(struct redir_entry ** e, struct fd_list * targets, uint32_t 
 				/* Search the Destination-Realm of the message */
 				struct avp * dr;
 				struct avp_hdr * ahdr;
-				CHECK_FCT( fd_msg_search_avp(qry, redir_dict_dr, &dr) );
+				CHECK_FCT_DO( fd_msg_search_avp(qry, redir_dict_dr, &dr), { ret = __ret__; goto error; } );
 				if (!dr) {
 					TRACE_DEBUG(INFO, "Received a Redirect indication with usage ALL_REALM but no Destination-Realm AVP in the message, defaulting to DONT_CACHE");
 					entry->type = DONT_CACHE;
 					entry->data.message.msg = qry;
 					break;
 				}
-				CHECK_FCT(  fd_msg_avp_hdr( dr, &ahdr )  );
-				CHECK_MALLOC( entry->data.realm.s = os0dup(ahdr->avp_value->os.data, ahdr->avp_value->os.len) );
+				CHECK_FCT_DO( fd_msg_avp_hdr( dr, &ahdr ), { ret = __ret__; goto error; } );
+				CHECK_MALLOC_DO( key = entry->data.realm.s = os0dup(ahdr->avp_value->os.data, ahdr->avp_value->os.len), { ret = __ret__; goto error; } );
 				entry->data.realm.l = ahdr->avp_value->os.len;
 			}
 			break;
@@ -180,21 +181,21 @@ int redir_entry_new(struct redir_entry ** e, struct fd_list * targets, uint32_t 
 				/* Search the Destination-Realm of the message */
 				struct avp * dr;
 				struct avp_hdr * ahdr;
-				CHECK_FCT( fd_msg_search_avp(qry, redir_dict_dr, &dr) );
+				CHECK_FCT_DO( fd_msg_search_avp(qry, redir_dict_dr, &dr), { ret = __ret__; goto error; } );
 				if (!dr) {
 					TRACE_DEBUG(INFO, "Received a Redirect indication with usage REALM_AND_APPLICATION but no Destination-Realm AVP in the message, defaulting to DONT_CACHE");
 					entry->type = DONT_CACHE;
 					entry->data.message.msg = qry;
 					break;
 				}
-				CHECK_FCT(  fd_msg_avp_hdr( dr, &ahdr )  );
-				CHECK_MALLOC( entry->data.realm_app.s = os0dup(ahdr->avp_value->os.data, ahdr->avp_value->os.len) );
+				CHECK_FCT_DO( fd_msg_avp_hdr( dr, &ahdr ), { ret = __ret__; goto error; } );
+				CHECK_MALLOC_DO( key = entry->data.realm_app.s = os0dup(ahdr->avp_value->os.data, ahdr->avp_value->os.len), { ret = __ret__; goto error; } );
 				entry->data.realm_app.l = ahdr->avp_value->os.len;
 			}
 			/* and then the application */
 			{
 				struct msg_hdr * hdr;
-				CHECK_FCT( fd_msg_hdr(qry, &hdr) );
+				CHECK_FCT_DO( fd_msg_hdr(qry, &hdr), { ret = __ret__; goto error; } );
 				entry->data.realm_app.a = hdr->msg_appl;
 			}
 			break;
@@ -202,13 +203,13 @@ int redir_entry_new(struct redir_entry ** e, struct fd_list * targets, uint32_t 
 		case ALL_APPLICATION:
 			{
 				struct msg_hdr * hdr;
-				CHECK_FCT( fd_msg_hdr(qry, &hdr) );
+				CHECK_FCT_DO( fd_msg_hdr(qry, &hdr), { ret = __ret__; goto error; } );
 				entry->data.app.a = hdr->msg_appl;
 			}
 			break;
 
 		case ALL_HOST:
-			CHECK_MALLOC( entry->data.host.s = os0dup(oh, ohlen) );
+			CHECK_MALLOC_DO( key = entry->data.host.s = os0dup(oh, ohlen), { ret = __ret__; goto error; } );
 			entry->data.host.l = ohlen;
 			break;
 
@@ -217,27 +218,35 @@ int redir_entry_new(struct redir_entry ** e, struct fd_list * targets, uint32_t 
 				/* Search the User-Name of the message */
 				struct avp * un;
 				struct avp_hdr * ahdr;
-				CHECK_FCT( fd_msg_search_avp(qry, redir_dict_un, &un) );
+				CHECK_FCT_DO( fd_msg_search_avp(qry, redir_dict_un, &un), { ret = __ret__; goto error; } );
 				if (!un) {
 					TRACE_DEBUG(INFO, "Received a Redirect indication with usage ALL_USER but no User-Name AVP in the message, defaulting to DONT_CACHE");
 					entry->type = DONT_CACHE;
 					entry->data.message.msg = qry;
 					break;
 				}
-				CHECK_FCT(  fd_msg_avp_hdr( un, &ahdr )  );
-				CHECK_MALLOC( entry->data.user.s = os0dup(ahdr->avp_value->os.data, ahdr->avp_value->os.len) );
+				CHECK_FCT_DO( fd_msg_avp_hdr( un, &ahdr ), { ret = __ret__; goto error; } );
+				CHECK_MALLOC_DO( key = entry->data.user.s = os0dup(ahdr->avp_value->os.data, ahdr->avp_value->os.len), { ret = __ret__; goto error; } );
 				entry->data.user.l = ahdr->avp_value->os.len;
 			}
 			break;
 
 		default:
 			ASSERT(0);
-			return EINVAL;
+			ret = EINVAL;
+			goto error;
 	}
 
 	/* We're done */
+	fd_list_move_end(&entry->target_peers_list, targets);
 	*e = entry;
 	return 0;
+
+error:
+	free(key);
+	free(entry->from.s);
+	free(entry);
+	return ret;
 }
 
 

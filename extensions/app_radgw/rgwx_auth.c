@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2013, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -630,8 +630,12 @@ static int auth_rad_req( struct rgwp_config * cs, struct radius_msg * rad_req, s
         			 using Diameter security.
 			*/
 			case RADIUS_ATTR_USER_PASSWORD:
-				if ((attr->length - 2) % 16) {
+				if (attr->length < 18 || ((attr->length - 2) % 16)) {
 					TRACE_DEBUG(INFO, "Invalid length of User-Password attribute: %hhd", attr->length);
+					return EINVAL;
+				}
+				if (attr->length - 2 > 128) {
+					TRACE_DEBUG(INFO, "User-Password attribute too long: %hhd", attr->length);
 					return EINVAL;
 				}
 				{

@@ -56,6 +56,27 @@ void print_statistics(void) {
                      (long long)statistics.sent, (long long)(statistics.last-statistics.first), (float)statistics.sent / (statistics.last-statistics.first));
 }
 
+static int add_u32_avp(struct msg *answer, struct dict_object *model, int32_t value)
+{
+	struct avp *avp;
+	union avp_value avp_value;
+	int ret;
+
+	ret = fd_msg_avp_new(model, 0, &avp);
+	if (ret)
+		return ret;
+
+	memset(&avp_value, 0, sizeof(avp_value));
+	avp_value.i32 = value;
+	ret = fd_msg_avp_setvalue(avp, &avp_value);
+	if (!ret)
+		ret = fd_msg_avp_add(answer, MSG_BRW_LAST_CHILD, avp);
+	if (ret)
+		CHECK_FCT_DO(fd_msg_free((msg_or_avp *)avp), /* continue */ );
+
+	return ret;
+}
+
 static int ccr_handler(struct msg ** msg, struct avp * avp, struct session * sess, void * data, enum disp_action * act)
 {
 	struct msg_hdr *hdr = NULL;
@@ -72,8 +93,6 @@ static int ccr_handler(struct msg ** msg, struct avp * avp, struct session * ses
 		struct msg *answer;
 		os0_t s;
 		size_t sl;
-		struct avp *avp;
-		union avp_value val;
 		struct avp *avp_data;
 		struct avp_hdr *ahdr;
 		uint32_t crt, crn;
@@ -105,37 +124,13 @@ static int ccr_handler(struct msg ** msg, struct avp * avp, struct session * ses
 		/* TODO copy/fill in more AVPs in the answer */
 
 		/* Auth-Application-Id */
-		fd_msg_avp_new(aai_avp_do, 0, &avp);
-		memset(&val, 0, sizeof(val));
-		val.i32 = 4;
-		if (fd_msg_avp_setvalue(avp, &val) != 0) {
-			fd_msg_free(answer);
-			fd_log_error("can't set value for 'Auth-Application-Id' for 'Credit-Control-Request' message");
-			return 0;
-		}
-		fd_msg_avp_add(answer, MSG_BRW_LAST_CHILD, avp);
+		CHECK_FCT(add_u32_avp(answer, aai_avp_do, 4));
 
 		/* CC-Request-Type */
-		fd_msg_avp_new(crt_avp_do, 0, &avp);
-		memset(&val, 0, sizeof(val));
-		val.i32 = crt;
-		if (fd_msg_avp_setvalue(avp, &val) != 0) {
-			fd_msg_free(answer);
-			fd_log_error("can't set value for 'CC-Request-Type' for 'Credit-Control-Request' message");
-			return 0;
-		}
-		fd_msg_avp_add(answer, MSG_BRW_LAST_CHILD, avp);
+		CHECK_FCT(add_u32_avp(answer, crt_avp_do, crt));
 
 		/* CC-Request-Number */
-		fd_msg_avp_new(crn_avp_do, 0, &avp);
-		memset(&val, 0, sizeof(val));
-		val.i32 = crn;
-		if (fd_msg_avp_setvalue(avp, &val) != 0) {
-			fd_msg_free(answer);
-			fd_log_error("can't set value for 'CC-Request-Number' for 'Credit-Control-Request' message");
-			return 0;
-		}
-		fd_msg_avp_add(answer, MSG_BRW_LAST_CHILD, avp);
+		CHECK_FCT(add_u32_avp(answer, crn_avp_do, crn));
 
 		/* TODO make result configurable (depending on an AVP?) */
 		CHECK_FCT(fd_msg_rescode_set(answer, "DIAMETER_SUCCESS", NULL, NULL, 1));
@@ -150,14 +145,18 @@ static int ccr_handler(struct msg ** msg, struct avp * avp, struct session * ses
 		/* Send the answer */
 		CHECK_FCT(fd_msg_send(msg, NULL, NULL));
 		now = time(NULL);
-		if (!statistics.first) {
-			statistics.first = now;
+		if (now == (time_t)-1) {
+			LOG_E("time() failed while recording Credit-Control statistics");
+		} else {
+			if (!statistics.first) {
+				statistics.first = now;
+			}
+			if (statistics.last != now) {
+				print_statistics();
+			}
+			statistics.last = now;
+			statistics.sent++;
 		}
-		if (statistics.last != now) {
-			print_statistics();
-		}
-		statistics.last = now;
-		statistics.sent++;
 		fd_log_debug("reply sent");
 	} else {
 		/* We received an answer message, just discard it */

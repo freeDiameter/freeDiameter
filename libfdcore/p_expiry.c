@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -81,6 +81,7 @@ static void * gc_th_fct(void * arg)
 			TRACE_DEBUG(INFO, "Garbage Collect: delete zombie peer '%s'", peer->p_hdr.info.pi_diamid);
 			CHECK_FCT_DO( fd_peer_free(&peer), /* Continue... what else to do ? */ );
 		}
+		fd_peer_discovery_reap();
 	} while (1);
 	
 error:
@@ -116,7 +117,7 @@ static void * exp_th_fct(void * arg)
 		ASSERT( CHECK_PEER(first) );
 		
 		/* Get the current time */
-		CHECK_SYS_DO(  clock_gettime(CLOCK_REALTIME, &now),  { ASSERT(0); }  );
+		CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &now), break );
 
 		/* If first peer is not expired, we just wait until it happens */
 		if ( TS_IS_INFERIOR( &now, &first->p_exp_timer ) ) {
@@ -131,7 +132,12 @@ static void * exp_th_fct(void * arg)
 		
 		/* Now, the first peer in the list is expired; signal it */
 		fd_list_unlink( &first->p_expiry );
-		CHECK_FCT_DO( fd_event_send(first->p_events, FDEVP_TERMINATE, 0, "DO_NOT_WANT_TO_TALK_TO_YOU"), break );
+		{
+			int ret = fd_peer_event_send(first, FDEVP_TERMINATE, 0, "DO_NOT_WANT_TO_TALK_TO_YOU");
+			if (ret == EPIPE)
+				continue;
+			CHECK_FCT_DO(ret, break);
+		}
 		
 	} while (1);
 	
@@ -169,8 +175,15 @@ int fd_p_expi_fini(void)
 /* Add / requeue a peer in the expiry list */
 int fd_p_expi_update(struct fd_peer * peer )
 {
+	struct timespec timeout;
+
 	TRACE_ENTRY("%p", peer);
 	CHECK_PARAMS( CHECK_PEER(peer) );
+
+	if (peer->p_hdr.info.config.pic_flags.exp) {
+		CHECK_SYS( clock_gettime(CLOCK_REALTIME, &timeout) );
+		timeout.tv_sec += peer->p_hdr.info.config.pic_lft;
+	}
 	
 	CHECK_POSIX( pthread_mutex_lock(&exp_mtx) );
 	
@@ -181,8 +194,7 @@ int fd_p_expi_update(struct fd_peer * peer )
 		struct fd_list * li;
 		
 		/* update the p_exp_timer value */
-		CHECK_SYS_DO(  clock_gettime(CLOCK_REALTIME, &peer->p_exp_timer), { ASSERT(0); }  );
-		peer->p_exp_timer.tv_sec += peer->p_hdr.info.config.pic_lft;
+		peer->p_exp_timer = timeout;
 		
 		/* add to the expiry list in appropriate position (probably around the end) */
 		for (li = exp_list.prev; li != &exp_list; li = li->prev) {

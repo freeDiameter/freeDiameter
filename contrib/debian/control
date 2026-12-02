@@ -2,13 +2,12 @@ Source: freediameter
 Section: contrib/net
 Priority: extra
 Maintainer: Sebastien Decugis <sdecugis@freediameter.net>
-Build-Depends: debhelper ( >= 7.3.9),
+Build-Depends: debhelper-compat (= 13),
  cmake, make, gcc, g++, bison, flex,
- libsctp-dev, libgnutls28-dev | libgnutls-dev | gnutls-dev, libidn2-dev,
- libpq-dev, libmysqlclient-dev, libxml2-dev, swig, python2-dev | python-dev,
- libgcrypt11-dev | libgcrypt20-dev
-Standards-Version: 3.8.3
-Homepage: http://www.freediameter.net
+ libsctp-dev, libgnutls28-dev, libidn2-dev,
+ libpq-dev, default-libmysqlclient-dev, libxml2-dev, libgcrypt20-dev
+Standards-Version: 4.7.2
+Homepage: https://github.com/freeDiameter/freeDiameter
 
 Package: freediameter-common
 Architecture: any
@@ -36,6 +35,7 @@ Description: This package provides the development files for freeDiameter.
 
 Package: freediameter-daemon
 Architecture: any
+Pre-Depends: ${misc:Pre-Depends}
 Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-common (= ${binary:Version})
 Suggests: ssl-cert, freediameter-dictionary-rfc4005, freediameter-dictionary-rfc4072, freediameter-dictionary-rfc4740,
   freediameter-dictionary-mip6, freediameter-dictionary-legacy
@@ -48,17 +48,15 @@ Description: The freeDiameter daemon.
 Package: freediameter-debug-tools
 Architecture: any
 Section: contrib/debug
-Depends: ${misc:Depends}, freediameter-common (= ${binary:Version})
-Suggests: python, libmysqlclient16 | libmysqlclient18
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-common (= ${binary:Version})
 Description: freeDiameter debug tools.
- This package provides useful tools to help tracking 
- problems in freeDiameter installation. For example,
- the dbg_interactive.fdx extension allows access to the 
- framework via a python interpreter console.  
+ This package contains selected diagnostic and test extensions for
+ freeDiameter, including dbg_rt, test_app, test_sip, and test_netemul.
+ The dbg_interactive extension is not included in this DebianPackage build.
 
 Package: freediameter-dictionary-rfc4005
 Architecture: any
-Depends: ${misc:Depends}, freediameter-common (= ${binary:Version})
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-common (= ${binary:Version})
 Description: RFC4005 (NASREQ) dictionary support.
  This freeDiameter extension provides the dictionary support
  for commands and AVP defined in RFC4005 (NASREQ).
@@ -71,7 +69,7 @@ Description: RFC4005 (NASREQ) dictionary support.
 
 Package: freediameter-dictionary-rfc4006
 Architecture: any
-Depends: ${misc:Depends}, freediameter-common (= ${binary:Version})
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-common (= ${binary:Version})
 Description: RFC4006 (DCCA) dictionary support (incomplete).
  This freeDiameter extension provides the dictionary support
  for commands and AVP defined in RFC4006 (DCCA).
@@ -87,7 +85,7 @@ Description: RFC4006 (DCCA) dictionary support (incomplete).
 
 Package: freediameter-dictionary-rfc4072
 Architecture: any
-Depends: ${misc:Depends}, freediameter-common (= ${binary:Version}), freediameter-dictionary-rfc4005 (= ${binary:Version})
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-common (= ${binary:Version}), freediameter-dictionary-rfc4005 (= ${binary:Version})
 Description: RFC4072 (Diameter EAP) dictionary support.
  This freeDiameter extension provides the dictionary support
  for commands and AVP defined in RFC4072 (Diameter EAP).
@@ -100,7 +98,7 @@ Description: RFC4072 (Diameter EAP) dictionary support.
 
 Package: freediameter-dictionary-rfc4740
 Architecture: any
-Depends: ${misc:Depends}, freediameter-common (= ${binary:Version})
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-common (= ${binary:Version})
 Description: RFC4740 (Diameter SIP) dictionary support.
  This freeDiameter extension provides the dictionary support
  for commands and AVP defined in RFC4740 (Diameter SIP).
@@ -113,7 +111,7 @@ Description: RFC4740 (Diameter SIP) dictionary support.
 
 Package: freediameter-dictionary-mip6
 Architecture: any
-Depends: ${misc:Depends}, freediameter-common (= ${binary:Version})
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-common (= ${binary:Version})
 Description: Diameter Mobile IPv6 application dictionary support.
  This package contains a set of extensions to provide the support
  for commands and AVP defined in several RFCs related to
@@ -128,7 +126,7 @@ Description: Diameter Mobile IPv6 application dictionary support.
 
 Package: freediameter-dictionary-legacy
 Architecture: any
-Depends: ${misc:Depends}, freediameter-common (= ${binary:Version}), libxml2
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-common (= ${binary:Version})
 Description: Legacy XML dictionary files support.
  This freeDiameter extension allows the use of XML dictionary
  files with the freeDiameter framework. Please note that
@@ -145,7 +143,7 @@ Description: Legacy XML dictionary files support.
 
 Package: freediameter-radius-gateway
 Architecture: any
-Depends: ${misc:Depends}, freediameter-daemon (= ${binary:Version})
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-daemon (= ${binary:Version})
 Suggests: freediameter-dictionary-rfc4072 (= ${binary:Version}), freediameter-dictionary-rfc4740 (= ${binary:Version})
 Description: RADIUS/Diameter extensible gateway.
  This freeDiameter extension implements a RADIUS to Diameter
@@ -178,7 +176,7 @@ Description: RADIUS/Diameter extensible gateway.
 
 Package: freediameter-accounting-server
 Architecture: any
-Depends: ${misc:Depends}, freediameter-daemon (= ${binary:Version}), libpq5
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-daemon (= ${binary:Version})
 Suggests: freediameter-dictionary-rfc4072
 Description: freeDiameter simple Accounting server.
  This freeDiameter extension implements the Diameter Base 
@@ -198,7 +196,7 @@ Description: freeDiameter simple Accounting server.
 
 Package: freediameter-eap-server
 Architecture: any
-Depends: ${misc:Depends}, freediameter-daemon (= ${binary:Version}), libmysqlclient16 | libmysqlclient18, freediameter-dictionary-rfc4072 (= ${binary:Version})
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-daemon (= ${binary:Version}), freediameter-dictionary-rfc4072 (= ${binary:Version})
 Description: freeDiameter Diameter EAP server implementation.
  This freeDiameter extension implements a Diameter EAP server. 
  It supports EAP-MD5 and EAP-TLS methods currently.
@@ -208,17 +206,15 @@ Description: freeDiameter Diameter EAP server implementation.
  See freeDiameter documentation for more details. 
  .
  This extension requires a configuration file.
- See app_diameap.conf.sample and 
- http://diameap.yagami.freediameter.net for more details.
+ See app_diameap.conf.sample for more details.
 
 Package: freediameter-sip-server
 Architecture: any
-Depends: ${misc:Depends}, freediameter-daemon (= ${binary:Version}), libmysqlclient16 | libmysqlclient18, freediameter-dictionary-rfc4740 (= ${binary:Version})
+Depends: ${shlibs:Depends}, ${misc:Depends}, freediameter-daemon (= ${binary:Version}), freediameter-dictionary-rfc4740 (= ${binary:Version})
 Description: freeDiameter Diameter SIP server implementation.
  This freeDiameter extension implements a prototype 
  Diameter SIP server.
- See http://www.freediameter.net/trac/wiki/app_sip.fdx for
- status information.
+ This extension is a prototype and should be evaluated before deployment.
  .
  In order to use this extension, your main freeDiameter 
  configuration file must contain a LoadExtension directive. 

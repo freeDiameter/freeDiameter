@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2020, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -155,12 +155,14 @@ static void sig_hdlr(void)
 /* entry point */
 static int aw_entry(char * conffile)
 {
+	int ret;
+
 	TRACE_ENTRY("%p", conffile);
 	CHECK_PARAMS(conffile);
 
 	acl_wl_config_file = conffile;
 
-        pthread_rwlock_init(&acl_wl_lock, NULL);
+	CHECK_POSIX( pthread_rwlock_init(&acl_wl_lock, NULL) );
 
         if (pthread_rwlock_wrlock(&acl_wl_lock) != 0) {
                 fd_log_notice("%s: write-lock failed, aborting", MODULE_NAME);
@@ -168,17 +170,21 @@ static int aw_entry(char * conffile)
         }
 
 	/* Parse configuration file */
-	CHECK_FCT( aw_conf_handle(conffile) );
+	ret = aw_conf_handle(conffile);
 
-	TRACE_DEBUG(INFO, "Extension ACL_wl initialized with configuration: '%s'", conffile);
-	if (TRACE_BOOL(ANNOYING)) {
-		aw_tree_dump();
+	if (!ret) {
+		TRACE_DEBUG(INFO, "Extension ACL_wl initialized with configuration: '%s'", conffile);
+		if (TRACE_BOOL(ANNOYING)) {
+			aw_tree_dump();
+		}
 	}
 
 	if (pthread_rwlock_unlock(&acl_wl_lock) != 0) {
 		fd_log_notice("%s: write-unlock failed, aborting", MODULE_NAME);
 		return EDEADLK;
 	}
+
+	CHECK_FCT( ret );
 
 	/* Register reload callback */
 	CHECK_FCT(fd_event_trig_regcb(SIGUSR1, MODULE_NAME, sig_hdlr));

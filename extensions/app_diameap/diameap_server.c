@@ -377,6 +377,10 @@ static int diameap_parse_eap_resp(struct eap_state_machine * eap_sm,
 		return 0;
 	}
 
+	/* RFC 3748: ignore octets outside the EAP Length field. */
+	eappacket->length = length;
+	eappacket->ulength = length;
+
 	eap_code code;
 	CHECK_FCT(diameap_eap_get_code(eappacket,&code));
 	if (code == EAP_REQUEST || code == EAP_SUCCESS || code == EAP_FAILURE)
@@ -3091,15 +3095,7 @@ static int diameap_server_callback(struct msg ** rmsg, struct avp * ravp,
 		switch (diameap_sm->state)
 		{
 		case DIAMEAP_DISABLED:
-			if (rmsg)
-			{
-				diameap_sm->state = DIAMEAP_INITIALIZE;
-			}
-			else
-			{
-				TRACE_DEBUG(INFO,"%sReceived empty Diameter EAP Request message.",DIAMEAP_EXTENSION);
-				goto s_end;
-			}
+			diameap_sm->state = DIAMEAP_INITIALIZE;
 			break;
 
 		case DIAMEAP_INITIALIZE:

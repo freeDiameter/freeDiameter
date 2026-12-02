@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2020, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -35,6 +35,7 @@
 
 #include "fdcore-internal.h"
 #include <sys/stat.h>
+#include <time.h>
 
 /* Configuration management */
 
@@ -45,9 +46,25 @@
 # define GNUTLS_DEFAULT_DHBITS 1024
 #endif /* GNUTLS_DEFAULT_DHBITS */
 
+static char * allocated_cnf_file = NULL;
+
+static int endpoint_addresses_equal(const struct fd_endpoint *a, const struct fd_endpoint *b)
+{
+	if (a->sa.sa_family != b->sa.sa_family)
+		return 0;
+	if (a->sa.sa_family == AF_INET)
+		return a->sin.sin_addr.s_addr == b->sin.sin_addr.s_addr;
+	if (a->sa.sa_family == AF_INET6)
+		return memcmp(&a->sin6.sin6_addr, &b->sin6.sin6_addr,
+			      sizeof(a->sin6.sin6_addr)) == 0;
+	return 0;
+}
+
 /* Initialize the fd_g_config structure to default values -- it should already have been initialized to all-0 */
 int fd_conf_init()
 {
+	struct timespec now;
+
 	TRACE_ENTRY();
 	
 	fd_g_config->cnf_eyec = EYEC_CONFIG;
@@ -67,12 +84,14 @@ int fd_conf_init()
 	fd_g_config->cnf_qout_limit = 30;
 	fd_g_config->cnf_qlocal_limit = 25;
 	fd_list_init(&fd_g_config->cnf_endpoints, NULL);
+	fd_list_init(&fd_g_config->cnf_private_endpoints, NULL);
 	fd_list_init(&fd_g_config->cnf_apps, NULL);
 	#ifdef DISABLE_SCTP
 	fd_g_config->cnf_flags.no_sctp = 1;
 	#endif /* DISABLE_SCTP */
 	
-	fd_g_config->cnf_orstateid = (uint32_t) time(NULL);
+	CHECK_SYS( clock_gettime(CLOCK_REALTIME, &now) );
+	fd_g_config->cnf_orstateid = (uint32_t)now.tv_sec;
 	fd_g_config->cnf_rr_in_answers = 1;
 	
 	CHECK_FCT( fd_dict_init(&fd_g_config->cnf_dict) );
@@ -99,9 +118,6 @@ DECLARE_FD_DUMP_PROTOTYPE(fd_conf_dump)
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "  Tw Timer ............... : %u\n", fd_g_config->cnf_timer_tw), return NULL);
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "  Local port ............. : %hu\n", fd_g_config->cnf_port), return NULL);
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "  Local secure port ...... : %hu\n", fd_g_config->cnf_port_tls), return NULL);
-	if (fd_g_config->cnf_port_3436) {
-		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "  Local SCTP TLS port .... : %hu\n", fd_g_config->cnf_port_3436), return NULL);
-	}
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "  Number of SCTP streams . : %hu\n", fd_g_config->cnf_sctp_str), return NULL);
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "  Number of clients thr .. : %d\n", fd_g_config->cnf_thr_srv), return NULL);
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "  Number of app threads .. : %hu\n", fd_g_config->cnf_dispthr), return NULL);
@@ -116,6 +132,11 @@ DECLARE_FD_DUMP_PROTOTYPE(fd_conf_dump)
 	} else {
 		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "  Local endpoints ........ : "), return NULL);
 		CHECK_MALLOC_DO( fd_ep_dump( FD_DUMP_STD_PARAMS, 0, 0, &fd_g_config->cnf_endpoints ), return NULL);
+		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "\n"), return NULL);
+	}
+	if (!FD_IS_LIST_EMPTY(&fd_g_config->cnf_private_endpoints)) {
+		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "  Private endpoints ...... : "), return NULL);
+		CHECK_MALLOC_DO( fd_ep_dump( FD_DUMP_STD_PARAMS, 0, 0, &fd_g_config->cnf_private_endpoints ), return NULL);
 		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "\n"), return NULL);
 	}
 	if (FD_IS_LIST_EMPTY(&fd_g_config->cnf_apps)) {
@@ -180,6 +201,8 @@ int fd_conf_stream_to_gnutls_datum(FILE * pemfile, gnutls_datum_t *out)
 			CHECK_MALLOC_DO( realloced = realloc(out->data, alloc),
 				{
 					free(out->data);
+					out->data = NULL;
+					out->size = 0;
 					return ENOMEM;
 				} )
 			out->data = realloced;
@@ -191,6 +214,8 @@ int fd_conf_stream_to_gnutls_datum(FILE * pemfile, gnutls_datum_t *out)
 		if (ferror(pemfile)) {
 			int err = errno;
 			TRACE_DEBUG(INFO, "An error occurred while reading file: %s", strerror(err));
+			free(out->data);
+			memset(out, 0, sizeof(*out));
 			return err; 
 		}
 	} while (!feof(pemfile));
@@ -257,9 +282,10 @@ int fd_conf_parse()
 		char * new_cnf = NULL;
 		/* We got a relative path, attempt to add the default directory prefix */
 		orig = fd_g_config->cnf_file;
-		CHECK_MALLOC( new_cnf = malloc(strlen(orig) + strlen(DEFAULT_CONF_PATH) + 2) ); /* we will not free it, but not important */
+		CHECK_MALLOC( new_cnf = malloc(strlen(orig) + strlen(DEFAULT_CONF_PATH) + 2) );
 		sprintf( new_cnf, DEFAULT_CONF_PATH "/%s", orig );
 		fd_g_config->cnf_file = new_cnf;
+		allocated_cnf_file = new_cnf;
 		fddin = fopen(fd_g_config->cnf_file, "r");
 	}
 	if (fddin == NULL) {
@@ -271,10 +297,36 @@ int fd_conf_parse()
 	
 	/* call yacc parser */
 	TRACE_DEBUG (FULL, "Parsing configuration file: %s", fd_g_config->cnf_file);
-	CHECK_FCT(  fddparse(fd_g_config)  );
+	CHECK_FCT_DO( fddparse(fd_g_config), {
+		fclose(fddin);
+		if (__ret__ == 1)
+			return EINVAL;
+		if (__ret__ == 2)
+			return ENOMEM;
+		return __ret__;
+	} );
 	
 	/* close the file */
 	fclose(fddin);
+
+	if (!FD_IS_LIST_EMPTY(&fd_g_config->cnf_private_endpoints)) {
+		struct fd_list *pub, *priv;
+		if (FD_IS_LIST_EMPTY(&fd_g_config->cnf_endpoints)) {
+			TRACE_ERROR("PrivateListenOn requires at least one explicit ListenOn endpoint.");
+			return EINVAL;
+		}
+		for (priv = fd_g_config->cnf_private_endpoints.next;
+		     priv != &fd_g_config->cnf_private_endpoints; priv = priv->next) {
+			for (pub = fd_g_config->cnf_endpoints.next;
+			     pub != &fd_g_config->cnf_endpoints; pub = pub->next) {
+				if (endpoint_addresses_equal((struct fd_endpoint *)priv,
+							     (struct fd_endpoint *)pub)) {
+					TRACE_ERROR("An endpoint cannot be listed in both ListenOn and PrivateListenOn.");
+					return EINVAL;
+				}
+			}
+		}
+	}
 	
 	/* Check that TLS private key was given */
 	if (! fd_g_config->cnf_sec_data.key_file) {
@@ -309,7 +361,12 @@ int fd_conf_parse()
 			return EINVAL;
 		}
 		fd_g_config->cnf_diamid = info->ai_canonname;
-		CHECK_FCT( fd_os_validate_DiameterIdentity(&fd_g_config->cnf_diamid, &fd_g_config->cnf_diamid_len, 1) );
+		ret = fd_os_validate_DiameterIdentity(&fd_g_config->cnf_diamid, &fd_g_config->cnf_diamid_len, 1);
+		if (ret) {
+			fd_g_config->cnf_diamid = NULL;
+			freeaddrinfo(info);
+			return ret;
+		}
 		freeaddrinfo(info);
 	} else {
 		CHECK_FCT( fd_os_validate_DiameterIdentity(&fd_g_config->cnf_diamid, &fd_g_config->cnf_diamid_len, 0) );
@@ -343,6 +400,22 @@ int fd_conf_parse()
 		TRACE_ERROR( "TCP and SCTP cannot be disabled at the same time.");
 		return EINVAL;
 	}
+
+	{
+		struct fd_list *li;
+		for (li = fd_g_peers.next; li != &fd_g_peers; li = li->next) {
+			struct fd_peer *peer = (struct fd_peer *)li;
+			int family;
+			if (!peer->p_hdr.info.config.pic_bind_addr_set)
+				continue;
+			family = peer->p_hdr.info.config.pic_bind_address.ss_family;
+			if ((fd_g_config->cnf_flags.no_ip4 && family == AF_INET) ||
+			    (fd_g_config->cnf_flags.no_ip6 && family == AF_INET6)) {
+				TRACE_ERROR("ConnectPeer BindAddress conflicts with the daemon IP family settings.");
+				return EINVAL;
+			}
+		}
+	}
 	
 	/* Validate local endpoints */
 	fd_g_config->cnf_flags.no_bind = FD_IS_LIST_EMPTY(&fd_g_config->cnf_endpoints);
@@ -358,6 +431,31 @@ int fd_conf_parse()
 				fd_sa_sdump_numeric(sa_buf, &ep->sa);
 				LOG_N("Info: Removing local address conflicting with the flags no_IP / no_IP6 : %s", sa_buf);
 				free(ep);
+			}
+		}
+		if (!FD_IS_LIST_EMPTY(&fd_g_config->cnf_private_endpoints) &&
+		    (fd_g_config->cnf_flags.no_ip4 || fd_g_config->cnf_flags.no_ip6)) {
+			struct fd_list *li;
+			for (li = fd_g_config->cnf_private_endpoints.next;
+			     li != &fd_g_config->cnf_private_endpoints; li = li->next) {
+				struct fd_endpoint *ep = (struct fd_endpoint *)li;
+				if ((fd_g_config->cnf_flags.no_ip4 && ep->sa.sa_family == AF_INET) ||
+				    (fd_g_config->cnf_flags.no_ip6 && ep->sa.sa_family == AF_INET6)) {
+					char sa_buf[sSA_DUMP_STRLEN];
+					li = li->prev;
+					fd_list_unlink(&ep->chain);
+					fd_sa_sdump_numeric(sa_buf, &ep->sa);
+					LOG_N("Info: Removing private local address conflicting with the flags no_IP / no_IP6 : %s", sa_buf);
+					free(ep);
+				}
+			}
+			if (FD_IS_LIST_EMPTY(&fd_g_config->cnf_private_endpoints)) {
+				TRACE_ERROR("PrivateListenOn has no endpoints enabled by the daemon IP family settings.");
+				return EINVAL;
+			}
+			if (FD_IS_LIST_EMPTY(&fd_g_config->cnf_endpoints)) {
+				TRACE_ERROR("PrivateListenOn requires at least one public ListenOn endpoint after IP family filtering.");
+				return EINVAL;
 			}
 		}
 	}
@@ -389,8 +487,9 @@ int fd_conf_parse()
 			TRACE_DEBUG(INFO, "An error occurred while opening '%s': %s", fd_g_config->cnf_sec_data.cert_file, strerror(err));
 			return err; 
 		}
-		CHECK_FCT( fd_conf_stream_to_gnutls_datum(stream, &certfile) );
+		ret = fd_conf_stream_to_gnutls_datum(stream, &certfile);
 		fclose(stream);
+		CHECK_FCT(ret);
 		
 		/* Import the certificate(s) */
 		GNUTLS_TRACE( ret = gnutls_x509_crt_list_import(NULL, &cert_max, &certfile, GNUTLS_X509_FMT_PEM, GNUTLS_X509_CRT_LIST_IMPORT_FAIL_IF_EXCEED) );
@@ -482,43 +581,23 @@ int fd_conf_parse()
 	if (!fd_g_config->cnf_sec_data.tls_disabled) {
 		if (fd_g_config->cnf_sec_data.dh_file) {
 			gnutls_datum_t dhparams = { NULL, 0 };
-			size_t alloc = 0;
 			FILE *stream = fopen (fd_g_config->cnf_sec_data.dh_file, "rb");
 			if (!stream) {
 				int err = errno;
 				TRACE_DEBUG(INFO, "An error occurred while opening '%s': %s", fd_g_config->cnf_sec_data.dh_file, strerror(err));
 				return err; 
 			}
-			do {
-				uint8_t * realloced = NULL;
-				size_t read = 0;
-
-				if (alloc < dhparams.size + BUFSIZ + 1) {
-					alloc += alloc / 2 + BUFSIZ + 1;
-					CHECK_MALLOC_DO( realloced = realloc(dhparams.data, alloc),
-						{
-							free(dhparams.data);
-							return ENOMEM;
-						} )
-					dhparams.data = realloced;
-				}
-
-				read = fread( dhparams.data + dhparams.size, 1, alloc - dhparams.size - 1, stream );
-				dhparams.size += read;
-
-				if (ferror(stream)) {
-					int err = errno;
-					TRACE_DEBUG(INFO, "An error occurred while reading '%s': %s", fd_g_config->cnf_sec_data.dh_file, strerror(err));
-					return err; 
-				}
-			} while (!feof(stream));
-			dhparams.data[dhparams.size] = '\0';
+			CHECK_FCT_DO( fd_conf_stream_to_gnutls_datum(stream, &dhparams), {
+				fclose(stream);
+				TRACE_ERROR("Error reading DH parameters file '%s'", fd_g_config->cnf_sec_data.dh_file);
+				return __ret__;
+			} );
 			fclose(stream);
 			CHECK_GNUTLS_DO( gnutls_dh_params_import_pkcs3( 
 						fd_g_config->cnf_sec_data.dh_cache,
 						&dhparams,
 						GNUTLS_X509_FMT_PEM),
-						 { TRACE_ERROR("Error in DH bits value : %d", fd_g_config->cnf_sec_data.dh_bits ?: GNUTLS_DEFAULT_DHBITS); return EINVAL; } );
+						 { free(dhparams.data); TRACE_ERROR("Error in DH bits value : %d", fd_g_config->cnf_sec_data.dh_bits ?: GNUTLS_DEFAULT_DHBITS); return EINVAL; } );
 			free(dhparams.data);
 
 		} else {
@@ -564,11 +643,19 @@ int fd_conf_deinit()
 	
 	/* Destroy the local endpoints and applications */
 	CHECK_FCT_DO(fd_ep_filter(&fd_g_config->cnf_endpoints, 0 ), );
+	CHECK_FCT_DO(fd_ep_filter(&fd_g_config->cnf_private_endpoints, 0 ), );
 	CHECK_FCT_DO(fd_app_empty(&fd_g_config->cnf_apps ), );
 	
 	/* Destroy the local identity */	
 	free(fd_g_config->cnf_diamid); fd_g_config->cnf_diamid = NULL;
 	free(fd_g_config->cnf_diamrlm); fd_g_config->cnf_diamrlm = NULL;
+
+	if (allocated_cnf_file) {
+		if (fd_g_config->cnf_file == allocated_cnf_file)
+			fd_g_config->cnf_file = NULL;
+		free(allocated_cnf_file);
+		allocated_cnf_file = NULL;
+	}
 	
 	return 0;
 }

@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -47,6 +47,21 @@ int fd_event_send(struct fifo *queue, int code, size_t datasz, void * data)
 	ev->data = data;
 	CHECK_FCT_DO( ret = fd_fifo_post(queue, &ev), { free(ev); return ret; } );
 	return 0;
+}
+
+int fd_peer_event_send(struct fd_peer *peer, int code, size_t datasz, void *data)
+{
+	int ret;
+
+	CHECK_PARAMS(CHECK_PEER(peer));
+	CHECK_POSIX(pthread_mutex_lock(&peer->p_state_mtx));
+	if (!peer->p_events) {
+		CHECK_POSIX(pthread_mutex_unlock(&peer->p_state_mtx));
+		return EPIPE;
+	}
+	ret = fd_event_send(peer->p_events, code, datasz, data);
+	CHECK_POSIX(pthread_mutex_unlock(&peer->p_state_mtx));
+	return ret;
 }
 
 int fd_event_get(struct fifo *queue, int *code, size_t *datasz, void ** data)

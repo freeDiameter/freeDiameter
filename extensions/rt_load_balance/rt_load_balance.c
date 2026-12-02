@@ -140,10 +140,13 @@ static struct fd_rt_out_hdl * rt_load_balancing_hdl = NULL;
 /* entry point */
 static int rt_load_balance_entry(char * conffile)
 {
+	struct timespec now;
+
+	CHECK_SYS( clock_gettime(CLOCK_REALTIME, &now) );
+	seed = (unsigned int)now.tv_nsec;
+
 	/* Register the callback */
 	CHECK_FCT(fd_rt_out_register(rt_load_balancing, NULL, 10, &rt_load_balancing_hdl));
-
-	seed = (unsigned int)time(NULL);
 
 	TRACE_DEBUG(INFO, "Extension 'Load Balancing' initialized");
 	return 0;

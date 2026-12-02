@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2013, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -93,7 +93,7 @@ static void * ta_stats(void * arg) {
 	struct ta_stats copy;
 	
 	/* Get the start time */
-	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &start), );
+	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &start), return NULL );
 	
 	/* Now, loop until canceled */
 	while (1) {
@@ -106,7 +106,7 @@ static void * ta_stats(void * arg) {
 		CHECK_POSIX_DO( pthread_mutex_unlock(&ta_conf->stats_lock), );
 		
 		/* Get the current execution time */
-		CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &now), );
+		CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &now), return NULL );
 		
 		/* Now, display everything */
 		fd_log_debug( "------- app_test statistics ---------");
@@ -218,6 +218,9 @@ void fd_ext_fini(void)
 		fd_hook_unregister( hookhdl[1] );
 	CHECK_FCT_DO( fd_thr_term(&ta_stats_th), );
 	CHECK_POSIX_DO( pthread_mutex_destroy(&ta_conf->stats_lock), );
+	free(ta_conf->dest_realm);
+	free(ta_conf->dest_host);
+	free(ta_conf->user_name);
 }
 
 EXTENSION_ENTRY("test_app", ta_entry);

@@ -28,9 +28,19 @@
 # Default: 3868. Use 0 to disable.
 #Port = 3868;
 
-# The port this peer is listening on for incoming TLS-protected connections (TCP and SCTP).
-# See TLS_old_method for more information about TLS flavours.
-# Note: we use TLS/SCTP instead of DTLS/SCTP at the moment. This will change in future version of freeDiameter.
+# Incoming secure port for TCP and SCTP (see TLS_old_method).
+# If your freeDiameter was built with the ENABLE_DTLS_SCTP CMake option enabled,
+# this port accepts TLS or DTLS over SCTP. Outgoing secure SCTP uses DTLS by
+# default, or falls back to TLS if SCTP-AUTH is unavailable. Otherwise, SCTP
+# uses RFC3436 TLS. The build option is OFF by default and cannot be changed in
+# this file. A failed DTLS handshake is not retried as TLS. TCP is unaffected.
+# DTLS/SCTP is experimental: it requires Linux, GnuTLS >= 3.4.4, SCTP-AUTH
+# (net.sctp.auth_enable=1) and authenticated DATA on both peers. It uses DTLS 1.2
+# with mutual certificates and no renegotiation. Each Diameter message must fit
+# one DTLS record (about 16 KiB depending on the cipher); larger messages fail.
+# Use the per-peer SctpSec3436 option below to select outgoing TLS/SCTP.
+# IANA assigns secure Diameter port 5868; RFC 6733's verified erratum 3997
+# corrects the 5658 typo in its text.
 # Default: 5868. Use 0 to disable.
 #SecPort = 5868;
 
@@ -73,10 +83,18 @@
 #No_IPv6;
 
 # Specify local addresses the server must bind to
-# Default : listen on all addresses available.
+# ListenOn addresses are also advertised in CER/CEA and SCTP INIT.
+# Default : listen on all addresses available and advertise their addresses.
 #ListenOn = "202.249.37.5";
 #ListenOn = "2001:200:903:2::202:1";
 #ListenOn = "fe80::21c:5ff:fe98:7d62%eth0";
+
+# Bind additional listener addresses without advertising them to peers on the
+# public ListenOn sockets. This requires at least one explicit ListenOn entry;
+# private endpoints use separate SCTP listener sockets. A peer connecting to a
+# private endpoint can still observe that endpoint. This is not an access
+# control mechanism; restrict access with network policy or a firewall.
+#PrivateListenOn = "10.0.0.10";
 
 
 ##############################################################
@@ -111,7 +129,7 @@
 
 # Credentials of the local peer
 # The X509 certificate and private key file to use for the local peer.
-# The files must contain PKCS-1 encoded RSA key, in PEM format.
+# The certificate and private key files must be in PEM format.
 # (These parameters are passed to gnutls_certificate_set_x509_key_file function)
 # Default : NO DEFAULT
 #TLS_Cred = "<x509 certif file.PEM>" , "<x509 private key file.PEM>";
@@ -121,15 +139,19 @@ TLS_Cred = "/etc/ssl/certs/freeDiameter.pem", "/etc/ssl/private/freeDiameter.key
 # The file containing the list of trusted Certificate Authorities (PEM list)
 # (This parameter is passed to gnutls_certificate_set_x509_trust_file function)
 # The directive can appear several times to specify several files.
-# Default : GNUTLS default behavior
+# Configuration fails if not all imported CAs are added to the trust list.
+# Default : no CA file configured. Configure trust anchors for certificate
+# verification; the daemon does not automatically load the system trust store.
 #TLS_CA = "<file.PEM>";
 
 # Certificate Revocation List file
 # The information about revoked certificates.
 # The file contains a list of trusted CRLs in PEM format. They should have been verified before.
+# Configuration fails if any imported CRL cannot be added to the trust list,
+# including when CRL verification against the configured CAs fails.
 # (This parameter is passed to gnutls_certificate_set_x509_crl_file function)
 # Note: openssl CRL format might have interoperability issue with GNUTLS format.
-# Default : GNUTLS default behavior
+# Default : no CRL file configured.
 #TLS_CRL = "<file.PEM>";
 
 # GNU TLS Priority string
@@ -138,7 +160,6 @@ TLS_Cred = "/etc/ssl/certs/freeDiameter.pem", "/etc/ssl/private/freeDiameter.key
 # You should also refer to the Diameter required TLS support here:
 #   http://tools.ietf.org/html/rfc6733#section-13.1
 # Default : "NORMAL"
-# Example: TLS_Prio = "NONE:+VERS-TLS1.1:+AES-128-CBC:+RSA:+SHA1:+COMP-NULL";
 #TLS_Prio = "NORMAL";
 
 # Diffie-Hellman parameters size
@@ -146,7 +167,8 @@ TLS_Cred = "/etc/ssl/certs/freeDiameter.pem", "/etc/ssl/private/freeDiameter.key
 # Valid value should be 768, 1024, 2048, 3072 or 4096.
 # (This parameter is passed to gnutls_dh_params_generate2 function,
 # it usually should match RSA key size)
-# Default : 1024
+# Default : 1024 unless overridden at build time. This historical default is
+# not a security recommendation; select parameters appropriate for your deployment.
 #TLS_DH_Bits = 1024;
 
 # Alternatively, you can specify a file to load the PKCS#3 encoded
@@ -163,13 +185,15 @@ TLS_Cred = "/etc/ssl/certs/freeDiameter.pem", "/etc/ssl/private/freeDiameter.key
 # The Tc timer of this peer.
 # It is the delay before a new attempt is made to reconnect a disconnected peer.
 # The value is expressed in seconds. The recommended value is 30 seconds.
+# Must be <= INT_MAX / 200; the same limit applies to per-peer TcTimer values.
 # Default: 30
 #TcTimer = 30;
 
 # The Tw timer of this peer.
 # It is the delay before a watchdog message is sent, as described in RFC 3539.
 # The value is expressed in seconds. The default value is 30 seconds. Value must
-# be greater or equal to 6 seconds. See details in the RFC.
+# be greater or equal to 6 seconds and <= INT_MAX / 2; the same limit applies to
+# per-peer TwTimer values. See details in the RFC.
 # Default: 30
 #TwTimer = 30;
 
@@ -227,8 +251,14 @@ TLS_Cred = "/etc/ssl/certs/freeDiameter.pem", "/etc/ssl/private/freeDiameter.key
 #LoadExtension = "/path/to/extension" [ : "/optional/configuration/file" ] ;
 #
 # Examples:
-#LoadExtension = "extensions/sample.fdx";
-#LoadExtension = "extensions/sample.fdx":"conf/sample.conf";
+#LoadExtension = "extensions/test_app.fdx";
+#LoadExtension = "extensions/test_app.fdx":"conf/test_app.conf";
+#
+# dbg_interactive embeds a Python 3 shell with the daemon's privileges.
+# Use only in a trusted debugging environment, with a terminal attached.
+# Alternatively, provide a Python script; an unresponsive script can block shutdown.
+#LoadExtension = "extensions/dbg_interactive.fdx";
+#LoadExtension = "extensions/dbg_interactive.fdx" : "/path/to/debug.py";
 
 # Extensions are named as follow:
 # dict_* for extensions that add content to the dictionary definitions.
@@ -272,8 +302,12 @@ TLS_Cred = "/etc/ssl/certs/freeDiameter.pem", "/etc/ssl/private/freeDiameter.key
 #ConnectPeer = "diameterid" [ { parameter1; parameter2; ...} ] ;
 # Parameters that can be specified in the peer's parameter list:
 #  No_TCP; No_SCTP; No_IP; No_IPv6; Prefer_TCP; TLS_old_method;
-#  No_TLS;       # assume transparent security instead of TLS. DTLS is not supported yet (will change in future versions).
+#  SctpSec3436; # select RFC3436 TLS/SCTP; Port must match the remote secure SCTP listener.
+#  SctpSecDTLS; # require DTLS/SCTP for outgoing SCTP, without TLS fallback;
+#               # requires ENABLE_DTLS_SCTP, not No_TLS or TLS_old_method.
+#  No_TLS;       # assume transparent security (e.g. IPsec) instead of TLS/DTLS.
 #  Port = 5868;  # The port to connect to
+#  BindAddress = "10.0.0.2"; # Numeric local source address; omit for default binding
 #  TcTimer = 30;
 #  TwTimer = 30;
 #  ConnectTo = "202.249.37.5";
@@ -284,6 +318,38 @@ TLS_Cred = "/etc/ssl/certs/freeDiameter.pem", "/etc/ssl/private/freeDiameter.key
 #ConnectPeer = "aaa.wide.ad.jp";
 #ConnectPeer = "old.diameter.serv" { TcTimer = 60; TLS_old_method; No_SCTP; Port=3868; } ;
 
+# Explicit DNS discovery at startup. No DNS peer discovery occurs unless this
+# directive or an extension/application invokes the discovery API.
+# Each entry specifies the destination realm, a decimal Diameter application
+# ID (quoted to support the full 32-bit range), and one or more authorized
+# Diameter Origin-Host identities. A DNS target is not automatically trusted.
+# TLS uses the global TLS_Cred, TLS_CA and TLS_CRL configuration. The peer
+# certificate must cover the authorized Origin-Host, queried realm, SRV target
+# and certificate-eligible names encountered during DNS resolution.
+# Failed discovery or lost peers are retried in the background. The retry
+# delay starts at the entry's TcTimer (or the global TcTimer, default 30
+# seconds), grows exponentially
+# with jitter, and is capped at 300 seconds or TcTimer, whichever is greater;
+# a successful connection resets the delay. DNS data is
+# refreshed when it expires.
+# A peer's BUSY or DO_NOT_WANT_TO_TALK_TO_YOU disconnect suppresses retries
+# for that entry until the daemon is restarted.
+# Existing static peers or peers owned by another discovery are not reused.
+# The following ConnectPeer options are also supported: TcTimer, TwTimer,
+# TLS_Prio, Realm (expected Origin-Realm), No_IP, No_IPv6, No_TCP, No_SCTP,
+# and Prefer_TCP (already the discovery default). No_TCP requires DTLS/SCTP.
+# Port, ConnectTo and the transport security mode are determined by DNS.
+# TLS_old_method, No_TLS and SctpSec3436 are not supported: discovery requires
+# immediate TLS/TCP or DTLS/SCTP.
+#DiscoverPeer = "example.net" {
+#    ApplicationId = "4";
+#    AuthorizedPeer = "diameter1.example.net";
+#    AuthorizedPeer = "diameter2.example.net";
+#    TcTimer = 60;
+#    TwTimer = 30;
+#    No_SCTP;
+#    TLS_Prio = "NORMAL";
+#};
 
 ##############################################################
 ## General settings

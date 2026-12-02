@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2020, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -50,6 +50,8 @@ struct next_conn {
 	};
 	uint16_t	port;	/* The port, for SCTP (included in ss for TCP) */
 	int		dotls;	/* Handshake TLS after connection ? */
+	int		dtls;	/* Request SCTP-AUTH before connecting */
+	int		allow_tls_fallback;
 };
 
 static __inline__ void failed_connection_attempt(struct fd_peer * peer)
@@ -85,6 +87,8 @@ static int prepare_connection_list(struct fd_peer * peer)
 	if (FD_IS_LIST_EMPTY(&peer->p_hdr.info.pi_endpoints)) {
 		struct addrinfo hints, *ai, *aip;
 		int ret;
+		if (peer->p_discovery)
+			return 0;
 
 		memset(&hints, 0, sizeof(hints));
 		hints.ai_flags = AI_ADDRCONFIG;
@@ -97,7 +101,8 @@ static int prepare_connection_list(struct fd_peer * peer)
 		}
 		
 		for (aip = ai; aip != NULL; aip = aip->ai_next) {
-			CHECK_FCT( fd_ep_add_merge( &peer->p_hdr.info.pi_endpoints, aip->ai_addr, aip->ai_addrlen, EP_FL_DISC ) );
+			CHECK_FCT_DO( fd_ep_add_merge( &peer->p_hdr.info.pi_endpoints, aip->ai_addr, aip->ai_addrlen, EP_FL_DISC ),
+					{ freeaddrinfo(ai); return __ret__; } );
 		}
 		freeaddrinfo(ai);
 	}
@@ -119,6 +124,11 @@ static int prepare_connection_list(struct fd_peer * peer)
 		CHECK_FCT( fd_ep_filter_family(
 					&peer->p_hdr.info.pi_endpoints, 
 					AF_INET));
+	}
+	if (peer->p_hdr.info.config.pic_bind_addr_set) {
+		CHECK_FCT( fd_ep_filter_family(
+					&peer->p_hdr.info.pi_endpoints,
+					peer->p_hdr.info.config.pic_bind_address.ss_family));
 	}
 	
 	/* We don't use the alternate addresses that were sent by the remote peer */
@@ -145,7 +155,7 @@ static int prepare_connection_list(struct fd_peer * peer)
 	empty_connection_list(peer);
 	
 	/* Prepare the parameters */
-	if ((peer->p_hdr.info.config.pic_flags.sec != PI_SEC_DEFAULT) || (fd_g_config->cnf_flags.tls_alg)) {
+	if (!peer->p_discovery && ((peer->p_hdr.info.config.pic_flags.sec != PI_SEC_DEFAULT) || (fd_g_config->cnf_flags.tls_alg))) {
 		dotls_immediate = 0;
 		port_no = htons(peer->p_hdr.info.config.pic_port ?: DIAMETER_PORT);
 	} else {
@@ -204,6 +214,10 @@ static int prepare_connection_list(struct fd_peer * peer)
 		new->proto = IPPROTO_SCTP;
 		new->port  = ntohs(port_no); /* back to host byte order... */
 		new->dotls = dotls_immediate;
+#ifdef ENABLE_DTLS_SCTP
+		new->dtls = dotls_immediate && (peer->p_hdr.info.config.pic_flags.sctpsec != PI_SCTPSEC_3436);
+		new->allow_tls_fallback = peer->p_hdr.info.config.pic_flags.sctpsec == PI_SCTPSEC_DEF;
+#endif
 
 		/* Add the new entry to the appropriate position (depending on preferences) */
 		if ((fd_g_config->cnf_flags.pr_tcp) || (peer->p_hdr.info.config.pic_flags.alg == PI_ALGPREF_TCP)) {
@@ -251,7 +265,7 @@ static void * connect_thr(void * arg)
 				/* We encountered an error or we have looped over all the addresses of the peer. */
 				fd_hook_call(HOOK_PEER_CONNECT_FAILED, NULL, peer, "All connection attempts failed, will retry later", NULL);
 				
-				CHECK_FCT_DO( fatal_error = fd_event_send(peer->p_events, FDEVP_CNX_FAILED, 0, NULL), goto out );
+				CHECK_FCT_DO( fatal_error = fd_peer_event_send(peer, FDEVP_CNX_FAILED, 0, NULL), goto out );
 				return NULL;
 			}
 		}
@@ -261,15 +275,37 @@ static void * connect_thr(void * arg)
 		
 		switch (nc->proto) {
 			case IPPROTO_TCP:
-/* TODO: use no_bind and first of cnf_endpoints of nc->ss.sa_family ? */
-				cnx = fd_cnx_cli_connect_tcp((sSA *)&nc->ss, sSAlen(&nc->ss));
+				cnx = fd_cnx_cli_connect_tcp((sSA *)&nc->ss, sSAlen(&nc->ss),
+					peer->p_hdr.info.config.pic_bind_addr_set ?
+					(sSA *)&peer->p_hdr.info.config.pic_bind_address : NULL);
 				break;
 #ifndef DISABLE_SCTP			
-			case IPPROTO_SCTP:
-				cnx = fd_cnx_cli_connect_sctp((peer->p_hdr.info.config.pic_flags.pro3 == PI_P3_IP) ? 1 : fd_g_config->cnf_flags.no_ip6, 
-							nc->port, &peer->p_hdr.info.pi_endpoints,
-							fd_g_config->cnf_flags.no_bind ? NULL : &fd_g_config->cnf_endpoints);
+			case IPPROTO_SCTP: {
+				struct fd_list bind_list;
+				struct fd_endpoint bind_endpoint;
+				struct fd_list *src_list;
+				int no_ip6;
+				if (peer->p_hdr.info.config.pic_bind_addr_set) {
+					fd_list_init(&bind_list, NULL);
+					memset(&bind_endpoint, 0, sizeof(bind_endpoint));
+					memcpy(&bind_endpoint.ss, &peer->p_hdr.info.config.pic_bind_address,
+					       sizeof(bind_endpoint.ss));
+					bind_endpoint.flags = EP_FL_CONF;
+					fd_list_init(&bind_endpoint.chain, &bind_endpoint);
+					fd_list_insert_before(&bind_list, &bind_endpoint.chain);
+					src_list = &bind_list;
+					no_ip6 = bind_endpoint.ss.ss_family == AF_INET;
+				} else {
+					src_list = fd_g_config->cnf_flags.no_bind ?
+						NULL : &fd_g_config->cnf_endpoints;
+					no_ip6 = (peer->p_hdr.info.config.pic_flags.pro3 == PI_P3_IP) ?
+						1 : fd_g_config->cnf_flags.no_ip6;
+				}
+				cnx = fd_cnx_cli_connect_sctp(no_ip6, nc->port,
+					&peer->p_hdr.info.pi_endpoints, src_list,
+					nc->dtls, nc->allow_tls_fallback);
 				break;
+			}
 #endif /* DISABLE_SCTP */
 		}
 		
@@ -292,15 +328,27 @@ static void * connect_thr(void * arg)
 	
 	/* Handshake if needed (secure port) */
 	if (nc->dotls) {
-		CHECK_FCT_DO( fd_cnx_handshake(cnx, GNUTLS_CLIENT, 
-						ALGO_HANDSHAKE_3436,
-						peer->p_hdr.info.config.pic_priority, NULL),
+		int algo = ALGO_HANDSHAKE_3436;
+		int ret;
+		if (nc->dtls)
+			algo = ALGO_HANDSHAKE_DEFAULT;
+#ifdef ENABLE_DTLS_SCTP
+		if (nc->dtls)
+			ret = fd_cnx_handshake_sctp_client(cnx, nc->allow_tls_fallback,
+							   peer->p_hdr.info.config.pic_priority);
+		else
+#endif
+			ret = fd_cnx_handshake(cnx, GNUTLS_CLIENT, algo,
+					       peer->p_hdr.info.config.pic_priority, NULL);
+		CHECK_FCT_DO( ret,
 			{
 				/* Handshake failed ...  */
 				fd_hook_call(HOOK_PEER_CONNECT_FAILED, NULL, peer, "TLS Handshake failed", NULL);
 				fd_cnx_destroy(cnx);
 				empty_connection_list(peer);
 				fd_ep_filter(&peer->p_hdr.info.pi_endpoints, EP_FL_CONF);
+				if (peer->p_discovery)
+					fd_peer_event_send(peer, FDEVP_CNX_FAILED, 0, NULL);
 				goto out_pop;
 			} );
 		LOG_A("%s: TLS handshake successful.", peer->p_hdr.info.pi_diamid);
@@ -310,7 +358,7 @@ static void * connect_thr(void * arg)
 	}
 	
 	/* Upon success, generate FDEVP_CNX_ESTABLISHED */
-	CHECK_FCT_DO( fatal_error = fd_event_send(peer->p_events, FDEVP_CNX_ESTABLISHED, 0, cnx),  );
+	CHECK_FCT_DO( fatal_error = fd_peer_event_send(peer, FDEVP_CNX_ESTABLISHED, 0, cnx),  );
 out_pop:
 	;	
 	pthread_cleanup_pop(0);

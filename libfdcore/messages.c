@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -87,49 +87,62 @@ int fd_msg_add_origin ( struct msg * msg, int osi )
 	struct avp * avp_OH  = NULL;
 	struct avp * avp_OR  = NULL;
 	struct avp * avp_OSI = NULL;
+	int ret;
 
 	TRACE_ENTRY("%p", msg);
 	CHECK_PARAMS(  msg  );
 
 	/* Create the Origin-Host AVP */
-	CHECK_FCT( fd_msg_avp_new( dict_avp_OH, 0, &avp_OH ) );
+	CHECK_FCT_DO( fd_msg_avp_new( dict_avp_OH, 0, &avp_OH ), { ret = __ret__; goto cleanup; } );
 
 	/* Set its value */
 	memset(&val, 0, sizeof(val));
 	val.os.data = (os0_t)fd_g_config->cnf_diamid;
 	val.os.len  = fd_g_config->cnf_diamid_len;
-	CHECK_FCT( fd_msg_avp_setvalue( avp_OH, &val ) );
+	CHECK_FCT_DO( fd_msg_avp_setvalue( avp_OH, &val ), { ret = __ret__; goto cleanup; } );
 
 	/* Add it to the message */
-	CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_OH ) );
+	CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_OH ), { ret = __ret__; goto cleanup; } );
+	avp_OH = NULL;
 
 
 	/* Create the Origin-Realm AVP */
-	CHECK_FCT( fd_msg_avp_new( dict_avp_OR, 0, &avp_OR ) );
+	CHECK_FCT_DO( fd_msg_avp_new( dict_avp_OR, 0, &avp_OR ), { ret = __ret__; goto cleanup; } );
 
 	/* Set its value */
 	memset(&val, 0, sizeof(val));
 	val.os.data = (os0_t)fd_g_config->cnf_diamrlm;
 	val.os.len  = fd_g_config->cnf_diamrlm_len;
-	CHECK_FCT( fd_msg_avp_setvalue( avp_OR, &val ) );
+	CHECK_FCT_DO( fd_msg_avp_setvalue( avp_OR, &val ), { ret = __ret__; goto cleanup; } );
 
 	/* Add it to the message */
-	CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_OR ) );
+	CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_OR ), { ret = __ret__; goto cleanup; } );
+	avp_OR = NULL;
 
 	if (osi) {
 		/* Create the Origin-State-Id AVP */
-		CHECK_FCT( fd_msg_avp_new( fd_dict_avp_OSI, 0, &avp_OSI ) );
+		CHECK_FCT_DO( fd_msg_avp_new( fd_dict_avp_OSI, 0, &avp_OSI ), { ret = __ret__; goto cleanup; } );
 
 		/* Set its value */
 		memset(&val, 0, sizeof(val));
 		val.u32 = fd_g_config->cnf_orstateid;
-		CHECK_FCT( fd_msg_avp_setvalue( avp_OSI, &val ) );
+		CHECK_FCT_DO( fd_msg_avp_setvalue( avp_OSI, &val ), { ret = __ret__; goto cleanup; } );
 
 		/* Add it to the message */
-		CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_OSI ) );
+		CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_OSI ), { ret = __ret__; goto cleanup; } );
+		avp_OSI = NULL;
 	}
 
 	return 0;
+
+cleanup:
+	if (avp_OH)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp_OH), /* continue */ );
+	if (avp_OR)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp_OR), /* continue */ );
+	if (avp_OSI)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp_OSI), /* continue */ );
+	return ret;
 }
 
 /* Create a new Session-Id and add at the beginning of the message. */
@@ -140,6 +153,7 @@ int fd_msg_new_session( struct msg * msg, os0_t opt, size_t optlen )
 	struct session * sess = NULL;
 	os0_t sid;
 	size_t sidlen;
+	int ret;
 
 	TRACE_ENTRY("%p %p %zd", msg, opt, optlen);
 	CHECK_PARAMS(  msg  );
@@ -150,25 +164,32 @@ int fd_msg_new_session( struct msg * msg, os0_t opt, size_t optlen )
 
 	/* Ok, now create the session */
 	CHECK_FCT( fd_sess_new ( &sess, fd_g_config->cnf_diamid, fd_g_config->cnf_diamid_len, opt, optlen ) );
-	CHECK_FCT( fd_sess_getsid( sess, &sid, &sidlen) );
+	CHECK_FCT_DO( ret = fd_sess_getsid( sess, &sid, &sidlen), goto error );
 
 	/* Create an AVP to hold it */
-	CHECK_FCT( fd_msg_avp_new( dict_avp_SI, 0, &avp ) );
+	CHECK_FCT_DO( ret = fd_msg_avp_new( dict_avp_SI, 0, &avp ), goto error );
 
 	/* Set its value */
 	memset(&val, 0, sizeof(val));
 	val.os.data = sid;
 	val.os.len  = sidlen;
-	CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
+	CHECK_FCT_DO( ret = fd_msg_avp_setvalue( avp, &val ), goto error );
 
 	/* Add it to the message */
-	CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_FIRST_CHILD, avp ) );
+	CHECK_FCT_DO( ret = fd_msg_avp_add( msg, MSG_BRW_FIRST_CHILD, avp ), goto error );
 
 	/* Save the session associated with the message */
-	CHECK_FCT( fd_msg_sess_set( msg, sess) );
+	CHECK_FCT_DO( ret = fd_msg_sess_set( msg, sess), goto error );
 
 	/* Done! */
 	return 0;
+
+error:
+	if (avp)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp), /* continue */ );
+	if (sess)
+		CHECK_FCT_DO( fd_sess_reclaim_msg(&sess), /* continue */ );
+	return ret;
 }
 
 
@@ -179,6 +200,15 @@ int fd_msg_add_result( struct msg * msg, vendor_id_t vendor, struct dict_object 
 	uint32_t rc_val = 0;
 	int set_e_bit=0;
 	int std_err_msg=0;
+	int ret;
+	struct avp * avp_RC = NULL;
+	struct avp * avp_ER = NULL;
+	struct avp * avp_VI = NULL;
+	struct avp * avp_ERC = NULL;
+	struct avp * avp_ERH = NULL;
+	struct avp * avp_FAVP = NULL;
+	struct avp * optavp_cpy = NULL;
+	struct avp * avp_EM = NULL;
 
 	TRACE_ENTRY("%p %d %p %s %p %p %d", msg, vendor, restype, rescode, errormsg, optavp, type_id);
 
@@ -211,78 +241,77 @@ int fd_msg_add_result( struct msg * msg, vendor_id_t vendor, struct dict_object 
 
 	if (vendor == 0) {
 		/* Vendor 0; create the Result-Code AVP */
-		struct avp * avp_RC  = NULL;
-		CHECK_FCT( fd_msg_avp_new( dict_avp_RC, 0, &avp_RC ) );
+		CHECK_FCT_DO( fd_msg_avp_new( dict_avp_RC, 0, &avp_RC ), { ret = __ret__; goto cleanup; } );
 
 		/* Set its value */
 		memset(&val, 0, sizeof(val));
 		val.u32  = rc_val;
-		CHECK_FCT( fd_msg_avp_setvalue( avp_RC, &val ) );
+		CHECK_FCT_DO( fd_msg_avp_setvalue( avp_RC, &val ), { ret = __ret__; goto cleanup; } );
 
 		/* Add it to the message */
-		CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_RC ) );
+		CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_RC ), { ret = __ret__; goto cleanup; } );
+		avp_RC = NULL;
 	} else {
 		/* Vendor !0; create the Experimental-Result AVP */
-		struct avp * avp_ER  = NULL;
-		CHECK_FCT( fd_msg_avp_new( dict_avp_ER, 0, &avp_ER ) );
+		CHECK_FCT_DO( fd_msg_avp_new( dict_avp_ER, 0, &avp_ER ), { ret = __ret__; goto cleanup; } );
 
 		/* Create the Vendor-Id AVP and add to Experimental-Result */
 		{
-			struct avp * avp_VI  = NULL;
-			CHECK_FCT( fd_msg_avp_new( dict_avp_VI, 0, &avp_VI ) );
+			CHECK_FCT_DO( fd_msg_avp_new( dict_avp_VI, 0, &avp_VI ), { ret = __ret__; goto cleanup; } );
 
 			/* Set Vendor-Id value to vendor */
 			memset(&val, 0, sizeof(val));
 			val.u32  = vendor;
-			CHECK_FCT( fd_msg_avp_setvalue( avp_VI, &val ) );
+			CHECK_FCT_DO( fd_msg_avp_setvalue( avp_VI, &val ), { ret = __ret__; goto cleanup; } );
 
 			/* Add it to Experimental-Result */
-			CHECK_FCT( fd_msg_avp_add( avp_ER, MSG_BRW_LAST_CHILD, avp_VI ) );
+			CHECK_FCT_DO( fd_msg_avp_add( avp_ER, MSG_BRW_LAST_CHILD, avp_VI ), { ret = __ret__; goto cleanup; } );
+			avp_VI = NULL;
 		}
 
 		/* Create the Experimental-Result-Code AVP and add to Experimental-Result */
 		{
-			struct avp * avp_ERC  = NULL;
-			CHECK_FCT( fd_msg_avp_new( dict_avp_ERC, 0, &avp_ERC ) );
+			CHECK_FCT_DO( fd_msg_avp_new( dict_avp_ERC, 0, &avp_ERC ), { ret = __ret__; goto cleanup; } );
 
 			/* Set Experimental-Result-Code value to rc_val */
 			memset(&val, 0, sizeof(val));
 			val.u32  = rc_val;
-			CHECK_FCT( fd_msg_avp_setvalue( avp_ERC, &val ) );
+			CHECK_FCT_DO( fd_msg_avp_setvalue( avp_ERC, &val ), { ret = __ret__; goto cleanup; } );
 
 			/* Add it to Experimental-Result */
-			CHECK_FCT( fd_msg_avp_add( avp_ER, MSG_BRW_LAST_CHILD, avp_ERC ) );
+			CHECK_FCT_DO( fd_msg_avp_add( avp_ER, MSG_BRW_LAST_CHILD, avp_ERC ), { ret = __ret__; goto cleanup; } );
+			avp_ERC = NULL;
 		}
 
 		/* Add it to the message */
-		CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_ER ) );
+		CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_ER ), { ret = __ret__; goto cleanup; } );
+		avp_ER = NULL;
 	}
 
 	if (type_id == 2) {
 		/* Add the Error-Reporting-Host AVP */
-		struct avp * avp_ERH = NULL;
-		CHECK_FCT( fd_msg_avp_new( dict_avp_ERH, 0, &avp_ERH ) );
+		CHECK_FCT_DO( fd_msg_avp_new( dict_avp_ERH, 0, &avp_ERH ), { ret = __ret__; goto cleanup; } );
 
 		/* Set its value */
 		memset(&val, 0, sizeof(val));
 		val.os.data = (uint8_t *)fd_g_config->cnf_diamid;
 		val.os.len  = fd_g_config->cnf_diamid_len;
-		CHECK_FCT( fd_msg_avp_setvalue( avp_ERH, &val ) );
+		CHECK_FCT_DO( fd_msg_avp_setvalue( avp_ERH, &val ), { ret = __ret__; goto cleanup; } );
 
 		/* Add it to the message */
-		CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_ERH ) );
+		CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_ERH ), { ret = __ret__; goto cleanup; } );
+		avp_ERH = NULL;
 	}
 
 	/* Now add the optavp in a Failed-AVP if provided */
 	if (optavp) {
-		struct avp * avp_FAVP= NULL;
-		struct avp * optavp_cpy = NULL;
 		struct avp_hdr *opt_hdr, *optcpy_hdr;
 		struct dict_object * opt_model = NULL;
+		struct avp * raw_source;
 		int is_grouped = 0;
 
 		/* Create the Failed-AVP AVP */
-		CHECK_FCT( fd_msg_avp_new( dict_avp_FAVP, 0, &avp_FAVP ) );
+		CHECK_FCT_DO( fd_msg_avp_new( dict_avp_FAVP, 0, &avp_FAVP ), { ret = __ret__; goto cleanup; } );
 
 		/* Was this AVP a grouped one? Best effort only here */
 		if (!fd_msg_model ( optavp, &opt_model ) && (opt_model != NULL)) {
@@ -293,23 +322,25 @@ int fd_msg_add_result( struct msg * msg, vendor_id_t vendor, struct dict_object 
 		}
 
 		/* Create a new AVP with a copy of the data of the invalid or missing AVP */
-		optavp_cpy = optavp;
-
 		if (is_grouped) {
-			CHECK_FCT( fd_msg_avp_new( opt_model, 0, &optavp_cpy) );
+			CHECK_FCT_DO( fd_msg_avp_new( opt_model, 0, &optavp_cpy), { ret = __ret__; goto cleanup; } );
 		} else {
-			CHECK_FCT( fd_msg_avp_new( NULL, AVPFL_SET_BLANK_VALUE | AVPFL_SET_RAWDATA_FROM_AVP, &optavp_cpy) );
+			raw_source = optavp;
+			CHECK_FCT_DO( fd_msg_avp_new( NULL, AVPFL_SET_BLANK_VALUE | AVPFL_SET_RAWDATA_FROM_AVP, &raw_source), { ret = __ret__; goto cleanup; } );
+			optavp_cpy = raw_source;
 
-			CHECK_FCT( fd_msg_avp_hdr(optavp, &opt_hdr) );
-			CHECK_FCT( fd_msg_avp_hdr(optavp_cpy, &optcpy_hdr) );
+			CHECK_FCT_DO( fd_msg_avp_hdr(optavp, &opt_hdr), { ret = __ret__; goto cleanup; } );
+			CHECK_FCT_DO( fd_msg_avp_hdr(optavp_cpy, &optcpy_hdr), { ret = __ret__; goto cleanup; } );
 			memcpy(optcpy_hdr, opt_hdr, sizeof(struct avp_hdr));
 		}
 
 		/* Add the passed AVP inside it */
-		CHECK_FCT( fd_msg_avp_add( avp_FAVP, MSG_BRW_LAST_CHILD, optavp_cpy ) );
+		CHECK_FCT_DO( fd_msg_avp_add( avp_FAVP, MSG_BRW_LAST_CHILD, optavp_cpy ), { ret = __ret__; goto cleanup; } );
+		optavp_cpy = NULL;
 
 		/* And add to the message */
-		CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_FAVP ) );
+		CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_FAVP ), { ret = __ret__; goto cleanup; } );
+		avp_FAVP = NULL;
 	}
 
 
@@ -330,6 +361,7 @@ int fd_msg_add_result( struct msg * msg, vendor_id_t vendor, struct dict_object 
 			if (rc_val == 5017) /* DIAMETER_NO_COMMON_SECURITY */ {
 				set_e_bit = 1;
 			}
+			/* fall through */
 		default:
 			std_err_msg = 1;
 			break;
@@ -349,8 +381,7 @@ int fd_msg_add_result( struct msg * msg, vendor_id_t vendor, struct dict_object 
 
 	if (std_err_msg || errormsg) {
 		/* Add the Error-Message AVP */
-		struct avp * avp_EM  = NULL;
-		CHECK_FCT( fd_msg_avp_new( dict_avp_EM, 0, &avp_EM ) );
+		CHECK_FCT_DO( fd_msg_avp_new( dict_avp_EM, 0, &avp_EM ), { ret = __ret__; goto cleanup; } );
 
 		/* Set its value */
 		memset(&val, 0, sizeof(val));
@@ -362,13 +393,33 @@ int fd_msg_add_result( struct msg * msg, vendor_id_t vendor, struct dict_object 
 			val.os.data = (uint8_t *)rescode;
 			val.os.len  = strlen(rescode);
 		}
-		CHECK_FCT( fd_msg_avp_setvalue( avp_EM, &val ) );
+		CHECK_FCT_DO( fd_msg_avp_setvalue( avp_EM, &val ), { ret = __ret__; goto cleanup; } );
 
 		/* Add it to the message */
-		CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_EM ) );
+		CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp_EM ), { ret = __ret__; goto cleanup; } );
+		avp_EM = NULL;
 	}
 
 	return 0;
+
+cleanup:
+	if (avp_RC)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp_RC), /* continue */ );
+	if (avp_ER)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp_ER), /* continue */ );
+	if (avp_VI)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp_VI), /* continue */ );
+	if (avp_ERC)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp_ERC), /* continue */ );
+	if (avp_ERH)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp_ERH), /* continue */ );
+	if (avp_FAVP)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp_FAVP), /* continue */ );
+	if (optavp_cpy)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)optavp_cpy), /* continue */ );
+	if (avp_EM)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp_EM), /* continue */ );
+	return ret;
 }
 
 int fd_msg_rescode_set( struct msg * msg, char * rescode, char * errormsg, struct avp * optavp, int type_id )
@@ -378,26 +429,47 @@ int fd_msg_rescode_set( struct msg * msg, char * rescode, char * errormsg, struc
 	return fd_msg_add_result(msg, 0, restype, rescode, errormsg, optavp, type_id);
 }
 
+struct send_work {
+	struct fd_work_message *message;
+	int newly_admitted;
+};
+
+static void send_work_cleanup(void *arg)
+{
+	struct send_work *work = arg;
+	if (work->newly_admitted)
+		fd_work_message_cancel(work->message);
+	fd_work_done(NULL);
+}
+
 static int fd_msg_send_int( struct msg ** pmsg, void (*anscb)(void *, struct msg **), void * data, void (*expirecb)(void *, DiamId_t, size_t, struct msg **), const struct timespec *timeout )
 {
 	struct msg_hdr *hdr;
-	DiamId_t diamid;
+	DiamId_t diamid = NULL;
+	struct send_work work = { NULL, 0 };
+	int ret;
 
-	/* Save the callback in the message, with the timeout */
-	CHECK_FCT(  fd_msg_anscb_associate( *pmsg, anscb, data, expirecb, timeout )  );
+	CHECK_FCT(fd_msg_hdr(*pmsg, &hdr));
+	if (hdr->msg_flags & CMD_FLAG_REQUEST)
+		CHECK_FCT(fd_msg_source_get(*pmsg, &diamid, NULL));
+	CHECK_FCT(fd_work_message_get(*pmsg, &work.message));
+	CHECK_FCT(fd_work_admit((hdr->msg_flags & CMD_FLAG_REQUEST) && !diamid &&
+				!work.message->admitted,
+				fd_rtdisp_is_worker()));
 
-	/* If this is a new request, call the HOOK_MESSAGE_LOCAL hook */
-	if ( (fd_msg_hdr(*pmsg, &hdr) == 0)
-	 &&  (hdr->msg_flags & CMD_FLAG_REQUEST)
-	 &&  (fd_msg_source_get(*pmsg, &diamid, NULL) == 0)
-	 &&  (diamid == NULL)) {
-		fd_hook_call(HOOK_MESSAGE_LOCAL, *pmsg, NULL, NULL, fd_msg_pmdl_get(*pmsg));
+	pthread_cleanup_push(send_work_cleanup, &work);
+	ret = fd_msg_anscb_associate(*pmsg, anscb, data, expirecb, timeout);
+	if (!ret) {
+		if (!work.message->admitted) {
+			fd_work_message_start(work.message);
+			work.newly_admitted = 1;
+		}
+		if ((hdr->msg_flags & CMD_FLAG_REQUEST) && !diamid)
+			fd_hook_call(HOOK_MESSAGE_LOCAL, *pmsg, NULL, NULL, fd_msg_pmdl_get(*pmsg));
+		ret = fd_fifo_post(fd_g_outgoing, pmsg);
 	}
-
-	/* Post the message in the outgoing queue */
-	CHECK_FCT( fd_fifo_post(fd_g_outgoing, pmsg) );
-
-	return 0;
+	pthread_cleanup_pop(ret != 0);
+	return ret;
 }
 
 /* Send a message and optionally register a callback for an answer */
@@ -462,6 +534,9 @@ int fd_msg_parse_or_error( struct msg ** msg, struct msg **error)
 		*error = m;
 
 	} else {
+		if (pei.pei_avp_free) {
+			CHECK_FCT( fd_msg_free(pei.pei_avp) );
+		}
 		do { /* Rescue error messages */
 			struct avp * avp;
 			union avp_value * rc = NULL;

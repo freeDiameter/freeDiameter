@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -35,6 +35,13 @@
 
 #include "fdcore-internal.h"
 #include "cnxctx.h"
+#ifdef ENABLE_DTLS_SCTP
+#include <gnutls/dtls.h>
+#include <netinet/sctp.h>
+#ifndef GNUTLS_DEFAULT_PRIORITY
+#define GNUTLS_DEFAULT_PRIORITY "NORMAL"
+#endif
+#endif
 
 #include <net/if.h>
 #include <ifaddrs.h> /* for getifaddrs */
@@ -90,7 +97,7 @@ static struct cnxctx * fd_cnx_init(int full)
 	memset(conn, 0, sizeof(struct cnxctx));
 
 	if (full) {
-		CHECK_FCT_DO( fd_fifo_new ( &conn->cc_incoming, 5 ), return NULL );
+		CHECK_FCT_DO( fd_fifo_new ( &conn->cc_incoming, 5 ), { free(conn); return NULL; } );
 	}
 
 	return conn;
@@ -154,7 +161,7 @@ error:
 }
 
 /* Same function for SCTP, with a list of local endpoints to bind to */
-struct cnxctx * fd_cnx_serv_sctp(uint16_t port, struct fd_list * ep_list)
+struct cnxctx * fd_cnx_serv_sctp(uint16_t port, struct fd_list * ep_list, int dtls)
 {
 #ifdef DISABLE_SCTP
 	TRACE_DEBUG(INFO, "This function should never been called when SCTP is disabled...");
@@ -178,7 +185,8 @@ struct cnxctx * fd_cnx_serv_sctp(uint16_t port, struct fd_list * ep_list)
 	}
 
 	/* Create the socket */
-	CHECK_FCT_DO( fd_sctp_create_bind_server( &cnx->cc_socket, cnx->cc_family, ep_list, port ), goto error );
+	CHECK_FCT_DO( fd_sctp_create_bind_server( &cnx->cc_socket, cnx->cc_family, ep_list, port, dtls ), goto error );
+	cnx->cc_sctp_para.dtls = dtls;
 
 	/* Generate the name for the connection object */
 	snprintf(cnx->cc_id, sizeof(cnx->cc_id), CC_ID_HDR "SCTP srv :%hu (%d)", port, cnx->cc_socket);
@@ -228,12 +236,20 @@ struct cnxctx * fd_cnx_serv_accept(struct cnxctx * serv)
 	CHECK_PARAMS_DO(serv, return NULL);
 
 	/* Accept the new connection -- this is blocking until new client enters or until cancellation */
-	CHECK_SYS_DO( cli_sock = accept(serv->cc_socket, (sSA *)&ss, &ss_len), return NULL );
+	cli_sock = accept(serv->cc_socket, (sSA *)&ss, &ss_len);
+	if (cli_sock < 0)
+		return NULL;
 
-	CHECK_MALLOC_DO( cli = fd_cnx_init(1), { shutdown(cli_sock, SHUT_RDWR); close(cli_sock); return NULL; } );
+	CHECK_MALLOC_DO( cli = fd_cnx_init(1), {
+		shutdown(cli_sock, SHUT_RDWR);
+		close(cli_sock);
+		errno = ENOMEM;
+		return NULL;
+	} );
 	cli->cc_socket = cli_sock;
 	cli->cc_family = serv->cc_family;
 	cli->cc_proto = serv->cc_proto;
+	cli->cc_sctp_para.dtls = serv->cc_sctp_para.dtls;
 
 	/* Set the timeout */
 	fd_cnx_s_setto(cli->cc_socket);
@@ -281,7 +297,8 @@ struct cnxctx * fd_cnx_serv_accept(struct cnxctx * serv)
 }
 
 /* Client side: connect to a remote server -- cancelable */
-struct cnxctx * fd_cnx_cli_connect_tcp(sSA * sa /* contains the port already */, socklen_t addrlen)
+struct cnxctx * fd_cnx_cli_connect_tcp(sSA * sa /* contains the port already */, socklen_t addrlen,
+				       sSA * local_sa)
 {
 	int sock = 0;
 	struct cnxctx * cnx = NULL;
@@ -296,7 +313,8 @@ struct cnxctx * fd_cnx_cli_connect_tcp(sSA * sa /* contains the port already */,
 
 	/* Create the socket and connect, which can take some time and/or fail */
 	{
-		int ret = fd_tcp_client( &sock, sa, addrlen );
+		int ret = fd_tcp_client( &sock, sa, addrlen, local_sa,
+					 local_sa ? sSAlen((sSS *)local_sa) : 0 );
 		if (ret != 0) {
 			LOG_N("TCP connection to %s failed: %s", sa_buf, strerror(ret));
 			return NULL;
@@ -332,7 +350,7 @@ struct cnxctx * fd_cnx_cli_connect_tcp(sSA * sa /* contains the port already */,
 
 /* Same for SCTP, accepts a list of remote addresses to connect to (see sctp_connectx for how they are used).
  * If src_list is not NULL and not empty, list of local addresses to connect from via sctp_bindx(). */
-struct cnxctx * fd_cnx_cli_connect_sctp(int no_ip6, uint16_t port, struct fd_list * list, struct fd_list * src_list)
+struct cnxctx * fd_cnx_cli_connect_sctp(int no_ip6, uint16_t port, struct fd_list * list, struct fd_list * src_list, int dtls, int allow_tls_fallback)
 {
 #ifdef DISABLE_SCTP
 	TRACE_DEBUG(INFO, "This function should never be called when SCTP is disabled...");
@@ -370,7 +388,7 @@ struct cnxctx * fd_cnx_cli_connect_sctp(int no_ip6, uint16_t port, struct fd_lis
 	LOG_D("Connecting to SCTP %s:%hu...", sa_buf, port);
 
 	{
-		int ret = fd_sctp_client( &sock, no_ip6, port, list, src_list );
+		int ret = fd_sctp_client( &sock, no_ip6, port, list, src_list, dtls, allow_tls_fallback );
 		if (ret != 0) {
 			LOG_D("SCTP connection to [%s,...] failed: %s", sa_buf, strerror(ret));
 			return NULL;
@@ -383,6 +401,7 @@ struct cnxctx * fd_cnx_cli_connect_sctp(int no_ip6, uint16_t port, struct fd_lis
 	cnx->cc_socket = sock;
 	cnx->cc_family = no_ip6 ? AF_INET : AF_INET6;
 	cnx->cc_proto  = IPPROTO_SCTP;
+	cnx->cc_sctp_para.dtls = dtls;
 
 	/* Set the timeout */
 	fd_cnx_s_setto(cnx->cc_socket);
@@ -995,8 +1014,10 @@ again:
 			}
 		} );
 
+	/* Orderly shutdown from the peer. Do not reply here: a receiver thread must not write on the session
+	   while fd_cnx_destroy may be sending its own close_notify. The reply is sent by fd_cnx_destroy. */
 	if (ret == 0)
-		CHECK_GNUTLS_DO( gnutls_bye(session, GNUTLS_SHUT_RDWR),  );
+		fd_cnx_addstate(conn, CC_STATUS_EOF);
 
 end:
 	if (ret <= 0)
@@ -1147,28 +1168,115 @@ static void * rcvthr_tls_single(void * arg)
 	return NULL;
 }
 
+#ifdef ENABLE_DTLS_SCTP
+static void *rcvthr_dtls(void *arg)
+{
+	struct cnxctx *conn = arg;
+	uint8_t data[16384];
+	ssize_t ret;
+
+	fd_log_threadname("Receiver DTLS/SCTP");
+	for (;;) {
+		struct fd_cnx_rcvdata received;
+		struct fd_msg_pmdl *pmdl;
+		size_t length;
+
+		ret = gnutls_record_recv(conn->cc_tls_para.session, data, sizeof(data));
+		if (ret == GNUTLS_E_AGAIN || ret == GNUTLS_E_INTERRUPTED) {
+			if (fd_cnx_teststate(conn, CC_STATUS_ERROR))
+				break;
+			continue;
+		}
+		if (ret == GNUTLS_E_REHANDSHAKE) {
+			LOG_E("DTLS/SCTP renegotiation is not supported on %s.", conn->cc_id);
+			break;
+		}
+		if (ret <= 0) {
+			if (!ret)
+				fd_cnx_addstate(conn, CC_STATUS_EOF);
+			else
+				LOG_E("DTLS/SCTP receive failed on %s: %s", conn->cc_id, gnutls_strerror(ret));
+			break;
+		}
+		length = ret >= 4 ? ((size_t)data[1] << 16) | ((size_t)data[2] << 8) | data[3] : 0;
+		if (ret < 20 || data[0] != DIAMETER_VERSION || length != (size_t)ret || length % 4) {
+			LOG_E("Invalid Diameter message in DTLS/SCTP record from %s.", conn->cc_remid);
+			break;
+		}
+		received.length = length;
+		received.buffer = fd_cnx_alloc_msg_buffer(length, &pmdl);
+		if (!received.buffer) {
+			LOG_E("Allocating DTLS/SCTP Diameter message failed.");
+			break;
+		}
+		memcpy(received.buffer, data, length);
+		fd_hook_call(HOOK_DATA_RECEIVED, NULL, NULL, &received, pmdl);
+		CHECK_FCT_DO(fd_event_send(fd_cnx_target_queue(conn), FDEVP_CNX_MSG_RECV,
+					  length, received.buffer), {
+			free_rcvdata(&received);
+			break;
+		});
+	}
+	fd_cnx_markerror(conn);
+	return NULL;
+}
+#endif
+
 /* Prepare a gnutls session object for handshake */
 int fd_tls_prepare(gnutls_session_t * session, int mode, int dtls, char * priority, void * alt_creds)
 {
+	int flags = mode;
 	if (dtls) {
+#ifdef ENABLE_DTLS_SCTP
+		flags |= GNUTLS_DATAGRAM | GNUTLS_NO_REPLAY_PROTECTION;
+#else
 		LOG_E("DTLS sessions not yet supported");
 		return ENOTSUP;
+#endif
 	}
 
 	/* Create the session context */
-	CHECK_GNUTLS_DO( gnutls_init (session, mode), return ENOMEM );
+	CHECK_GNUTLS_DO( gnutls_init (session, flags), return ENOMEM );
 
 	/* Set the algorithm suite */
+#ifdef ENABLE_DTLS_SCTP
+	if (dtls) {
+		const char *base = priority ?: fd_g_config->cnf_sec_data.prio_string ?: GNUTLS_DEFAULT_PRIORITY;
+		const char *suffix = ":-VERS-DTLS1.0:-VERS-DTLS0.9";
+		char *effective = malloc(strlen(base) + strlen(suffix) + 1);
+		int ret;
+		if (!effective) {
+			gnutls_deinit(*session);
+			*session = NULL;
+			LOG_E("Allocating DTLS/SCTP priority string failed.");
+			return ENOMEM;
+		}
+		sprintf(effective, "%s%s", base, suffix);
+		ret = gnutls_priority_set_direct(*session, effective, NULL);
+		free(effective);
+		if (ret < 0) {
+			LOG_E("Invalid DTLS/SCTP priorities: %s", gnutls_strerror(ret));
+			gnutls_deinit(*session);
+			*session = NULL;
+			return EINVAL;
+		}
+		gnutls_dtls_set_mtu(*session, 16384);
+		gnutls_dtls_set_timeouts(*session, 31000, 30000);
+	} else
+#endif
 	if (priority) {
 		const char * errorpos;
 		CHECK_GNUTLS_DO( gnutls_priority_set_direct( *session, priority, &errorpos ),
-			{ TRACE_DEBUG(INFO, "Error in priority string '%s' at position: '%s'", priority, errorpos); return EINVAL; } );
+			{ TRACE_DEBUG(INFO, "Error in priority string '%s' at position: '%s'", priority, errorpos);
+			  gnutls_deinit(*session); *session = NULL; return EINVAL; } );
 	} else {
-		CHECK_GNUTLS_DO( gnutls_priority_set( *session, fd_g_config->cnf_sec_data.prio_cache ), return EINVAL );
+		CHECK_GNUTLS_DO( gnutls_priority_set( *session, fd_g_config->cnf_sec_data.prio_cache ),
+			{ gnutls_deinit(*session); *session = NULL; return EINVAL; } );
 	}
 
 	/* Set the credentials of this side of the connection */
-	CHECK_GNUTLS_DO( gnutls_credentials_set (*session, GNUTLS_CRD_CERTIFICATE, alt_creds ?: fd_g_config->cnf_sec_data.credentials), return EINVAL );
+	CHECK_GNUTLS_DO( gnutls_credentials_set (*session, GNUTLS_CRD_CERTIFICATE, alt_creds ?: fd_g_config->cnf_sec_data.credentials),
+		{ gnutls_deinit(*session); *session = NULL; return EINVAL; } );
 
 	/* Request the remote credentials as well */
 	if (mode == GNUTLS_SERVER) {
@@ -1406,6 +1514,98 @@ int fd_tls_verify_credentials_2(gnutls_session_t session)
 }
 
 
+static int discovery_cert_name(gnutls_x509_crt_t cert, const char *name, int service)
+{
+	char domain[FD_DISC_DNS_NAME_MAX + 1];
+	size_t len;
+	const char *p = name;
+	/* SRV owner/replacement names identify a service, not a DNS host. */
+	if (service && p[0] == '_') {
+		p = strchr(p, '.');
+		if (!p || p[1] != '_')
+			return EACCES;
+		p = strchr(p + 1, '.');
+		if (!p)
+			return EACCES;
+		p++;
+	}
+	len = strlen(p);
+	if (len && p[len - 1] == '.')
+		len--;
+	if (!len || len > FD_DISC_DNS_NAME_MAX)
+		return EACCES;
+	memcpy(domain, p, len);
+	domain[len] = 0;
+	if (!fd_os_is_valid_DiameterIdentity((os0_t)domain, len))
+		return EACCES;
+	return gnutls_x509_crt_check_hostname(cert, domain) ? 0 : EACCES;
+}
+
+int fd_cnx_verify_discovery(struct cnxctx *conn, const char *identity,
+	const char *realm, const struct fd_disc_dns_candidate *candidate,
+	time_t *certificate_expiry)
+{
+	const gnutls_datum_t *chain;
+	unsigned int count, status, i;
+	gnutls_x509_crt_t cert;
+	time_t now, expiry = 0;
+	int ret;
+	CHECK_PARAMS(conn && identity && realm && candidate && certificate_expiry);
+	if (!fd_cnx_getTLS(conn))
+		return EACCES;
+	if (candidate->protocol == FD_DISC_DNS_TLS_TCP) {
+		if (conn->cc_proto != IPPROTO_TCP)
+			return EACCES;
+	} else if (candidate->protocol == FD_DISC_DNS_DTLS_SCTP) {
+#if defined(ENABLE_DTLS_SCTP) && !defined(DISABLE_SCTP)
+		if (conn->cc_proto != IPPROTO_SCTP ||
+		    conn->cc_tls_para.algo != ALGO_HANDSHAKE_DEFAULT)
+			return EACCES;
+#else
+		return ENOTSUP;
+#endif
+	} else {
+		return ENOTSUP;
+	}
+	if (gnutls_certificate_verify_peers2(conn->cc_tls_para.session, &status) < 0 || status)
+		return EACCES;
+	CHECK_FCT(fd_cnx_getcred(conn, &chain, &count));
+	if (!count)
+		return EACCES;
+	now = time(NULL);
+	if (now == (time_t)-1)
+		return EACCES;
+	if (gnutls_x509_crt_init(&cert) < 0)
+		return EACCES;
+	ret = EACCES;
+	for (i = 0; i < count; i++) {
+		time_t end, start;
+		if (gnutls_x509_crt_import(cert, &chain[i], GNUTLS_X509_FMT_DER) < 0)
+			goto out;
+		end = gnutls_x509_crt_get_expiration_time(cert);
+		start = gnutls_x509_crt_get_activation_time(cert);
+		if (end == (time_t)-1 || start == (time_t)-1 || end <= now || start > now)
+			goto out;
+		if (!expiry || end < expiry)
+			expiry = end;
+		if (!i) {
+			size_t n;
+			if (discovery_cert_name(cert, identity, 0) ||
+			    discovery_cert_name(cert, realm, 0) ||
+			    discovery_cert_name(cert, candidate->target, 0))
+				goto out;
+			for (n = 0; n < candidate->chain_count; n++)
+				if (discovery_cert_name(cert, candidate->chain[n], 1))
+					goto out;
+		}
+	}
+	*certificate_expiry = expiry;
+	ret = 0;
+out:
+	gnutls_x509_crt_deinit(cert);
+	return ret;
+}
+
 static int fd_cnx_may_dtls(struct cnxctx * conn) {
 #ifndef DISABLE_SCTP
 	if ((conn->cc_proto == IPPROTO_SCTP) && (conn->cc_tls_para.algo == ALGO_HANDSHAKE_DEFAULT))
@@ -1419,6 +1619,126 @@ static int fd_cnx_uses_dtls(struct cnxctx * conn) {
 	return fd_cnx_may_dtls(conn) && (fd_cnx_teststate(conn, CC_STATUS_TLS));
 }
 #endif /* DISABLE_SCTP */
+
+#ifdef ENABLE_DTLS_SCTP
+int fd_cnx_handshake_sctp_client(struct cnxctx *conn, int allow_tls_fallback, char *priority)
+{
+	int supported;
+	int algo = ALGO_HANDSHAKE_DEFAULT;
+
+	CHECK_PARAMS(conn && conn->cc_proto == IPPROTO_SCTP && conn->cc_sctp_para.dtls);
+	CHECK_FCT(fd_sctp_auth_supported(conn->cc_socket, &supported));
+	if (!supported) {
+		if (!allow_tls_fallback) {
+			LOG_E("DTLS/SCTP requires SCTP-AUTH on the association to %s.",
+			      conn->cc_tls_para.cn ?: conn->cc_remid);
+			return ENOTSUP;
+		}
+		LOG_N("WARNING: SCTP-AUTH unavailable for %s; falling back to TLS/SCTP.",
+		      conn->cc_tls_para.cn ?: conn->cc_remid);
+		conn->cc_sctp_para.dtls = 0;
+		algo = ALGO_HANDSHAKE_3436;
+	}
+	return fd_cnx_handshake(conn, GNUTLS_CLIENT, algo, priority, NULL);
+}
+
+int fd_cnx_handshake_sctp_auto(struct cnxctx *conn)
+{
+	struct timespec start, now, pause = { 0, 10000000 };
+	struct sctp_assoc_value auth;
+	socklen_t auth_len = sizeof(auth);
+	uint8_t header[3];
+	int algo = ALGO_HANDSHAKE_3436;
+	int endpoints_changed = 0;
+
+	CHECK_PARAMS(conn && conn->cc_proto == IPPROTO_SCTP && conn->cc_sctp_para.dtls);
+	memset(&auth, 0, sizeof(auth));
+	CHECK_SYS(getsockopt(conn->cc_socket, IPPROTO_SCTP, SCTP_AUTH_SUPPORTED, &auth, &auth_len));
+	if (auth_len != sizeof(auth)) {
+		LOG_E("Invalid SCTP-AUTH status from %s.", conn->cc_remid);
+		return EPROTO;
+	}
+	LOG_D("Incoming SCTP association from %s %s SCTP-AUTH.", conn->cc_remid,
+	      auth.assoc_value ? "supports" : "does not support");
+	if (!auth.assoc_value) {
+		conn->cc_sctp_para.dtls = 0;
+		return fd_cnx_handshake(conn, GNUTLS_SERVER, algo, NULL, NULL);
+	}
+	CHECK_SYS(clock_gettime(CLOCK_MONOTONIC, &start));
+	for (;;) {
+		struct msghdr msg;
+		struct iovec iov;
+		ssize_t ret;
+
+		memset(&msg, 0, sizeof(msg));
+		iov.iov_base = header;
+		iov.iov_len = sizeof(header);
+		msg.msg_iov = &iov;
+		msg.msg_iovlen = 1;
+		ret = recvmsg(conn->cc_socket, &msg, MSG_PEEK);
+		if (ret < 0 && (errno == EAGAIN || errno == EINTR)) {
+			pthread_testcancel();
+		} else if (ret <= 0) {
+			LOG_E("Cannot inspect SCTP handshake from %s: %s.",
+			      conn->cc_remid, ret ? strerror(errno) : "connection closed");
+			return ret ? errno : ECONNRESET;
+		} else if (msg.msg_flags & MSG_NOTIFICATION) {
+			union {
+				union sctp_notification notification;
+				uint8_t bytes[4096];
+			} buffer;
+			struct msghdr received;
+			struct iovec niov;
+			union sctp_notification *sn = &buffer.notification;
+
+			memset(&received, 0, sizeof(received));
+			niov.iov_base = buffer.bytes;
+			niov.iov_len = sizeof(buffer.bytes);
+			received.msg_iov = &niov;
+			received.msg_iovlen = 1;
+			ret = recvmsg(conn->cc_socket, &received, 0);
+			if (ret < (ssize_t)sizeof(sn->sn_header) || sn->sn_header.sn_length != ret ||
+			    !(received.msg_flags & MSG_EOR) || !(received.msg_flags & MSG_NOTIFICATION)) {
+				LOG_E("Invalid SCTP notification while inspecting handshake from %s.", conn->cc_remid);
+				return EPROTO;
+			}
+			if (sn->sn_header.sn_type == SCTP_PEER_ADDR_CHANGE ||
+			    sn->sn_header.sn_type == SCTP_ASSOC_CHANGE) {
+				endpoints_changed = 1;
+			} else if (sn->sn_header.sn_type == SCTP_SHUTDOWN_EVENT ||
+				   sn->sn_header.sn_type == SCTP_REMOTE_ERROR
+#ifdef SCTP_SEND_FAILED_EVENT
+				   || sn->sn_header.sn_type == SCTP_SEND_FAILED_EVENT
+#endif
+				   ) {
+				LOG_E("SCTP association failed while inspecting handshake from %s.", conn->cc_remid);
+				return ECONNRESET;
+			}
+		} else if (ret >= (ssize_t)sizeof(header)) {
+			if (header[0] == 22 && header[1] == 0xfe)
+				algo = ALGO_HANDSHAKE_DEFAULT;
+			break;
+		} else if (msg.msg_flags & MSG_EOR) {
+			/* A DTLS record cannot span SCTP user messages; TLS may. */
+			break;
+		} else {
+			CHECK_SYS(nanosleep(&pause, NULL));
+		}
+		CHECK_SYS(clock_gettime(CLOCK_MONOTONIC, &now));
+		if (now.tv_sec - start.tv_sec >= CNX_TIMEOUT) {
+			LOG_E("Timed out inspecting SCTP handshake from %s.", conn->cc_remid);
+			return ETIMEDOUT;
+		}
+	}
+
+	if (algo == ALGO_HANDSHAKE_3436)
+		conn->cc_sctp_para.dtls = 0;
+	CHECK_FCT(fd_cnx_handshake(conn, GNUTLS_SERVER, algo, NULL, NULL));
+	if (endpoints_changed)
+		CHECK_FCT(fd_event_send(fd_cnx_target_queue(conn), FDEVP_CNX_EP_CHANGE, 0, NULL));
+	return 0;
+}
+#endif
 
 /* TLS handshake a connection; no need to have called start_clear before. Reception is active if handshake is successful */
 int fd_cnx_handshake(struct cnxctx * conn, int mode, int algo, char * priority, void * alt_creds)
@@ -1442,6 +1762,8 @@ int fd_cnx_handshake(struct cnxctx * conn, int mode, int algo, char * priority, 
 
 	/* Prepare the master session credentials and priority */
 	CHECK_FCT( fd_tls_prepare(&conn->cc_tls_para.session, mode, dtls, priority, alt_creds) );
+	if (dtls)
+		fd_cnx_addstate(conn, CC_STATUS_TLS);
 
 	/* Special case: multi-stream TLS is not natively managed in GNU TLS, we use a wrapper library */
 	if ((!dtls) && (conn->cc_sctp_para.pairs > 1)) {
@@ -1462,8 +1784,12 @@ int fd_cnx_handshake(struct cnxctx * conn, int mode, int algo, char * priority, 
 			GNUTLS_TRACE( gnutls_transport_set_pull_function(conn->cc_tls_para.session, (void *)fd_cnx_s_recv) );
 			GNUTLS_TRACE( gnutls_transport_set_vec_push_function(conn->cc_tls_para.session, (void *)fd_cnx_s_sendv) );
 		} else {
+#ifdef ENABLE_DTLS_SCTP
+			CHECK_FCT(fd_sctp_dtls_prepare(conn));
+#else
 			TODO("DTLS push/pull functions");
 			return ENOTSUP;
+#endif
 		}
 	}
 
@@ -1479,7 +1805,8 @@ int fd_cnx_handshake(struct cnxctx * conn, int mode, int algo, char * priority, 
 	}
 
 
-	GNUTLS_TRACE( gnutls_handshake_set_timeout( conn->cc_tls_para.session, GNUTLS_DEFAULT_HANDSHAKE_TIMEOUT));
+	GNUTLS_TRACE( gnutls_handshake_set_timeout( conn->cc_tls_para.session,
+						  dtls ? 30000 : GNUTLS_DEFAULT_HANDSHAKE_TIMEOUT));
 
 	/* Mark the connection as protected from here, so that the gnutls credentials will be freed */
 	fd_cnx_addstate(conn, CC_STATUS_TLS);
@@ -1488,7 +1815,14 @@ int fd_cnx_handshake(struct cnxctx * conn, int mode, int algo, char * priority, 
 	{
 		int ret;
 
-		CHECK_GNUTLS_DO( ret = gnutls_handshake(conn->cc_tls_para.session),
+		do {
+			ret = gnutls_handshake(conn->cc_tls_para.session);
+			if (dtls && fd_cnx_teststate(conn, CC_STATUS_ERROR)) {
+				ret = GNUTLS_E_PULL_ERROR;
+				break;
+			}
+		} while (dtls && (ret == GNUTLS_E_AGAIN || ret == GNUTLS_E_INTERRUPTED));
+		CHECK_GNUTLS_DO( ret,
 			{
 				if (TRACE_BOOL(INFO)) {
 					fd_log_debug("TLS Handshake failed on socket %d (%s) : %s", conn->cc_socket, conn->cc_id, gnutls_strerror(ret));
@@ -1516,9 +1850,20 @@ int fd_cnx_handshake(struct cnxctx * conn, int mode, int algo, char * priority, 
 		if (!dtls) {
 			CHECK_POSIX( pthread_create( &conn->cc_rcvthr, NULL, rcvthr_tls_single, conn ) );
 		} else {
+#ifdef ENABLE_DTLS_SCTP
+			if (gnutls_protocol_get_version(conn->cc_tls_para.session) != GNUTLS_DTLS1_2) {
+				LOG_E("DTLS/SCTP requires DTLS 1.2.");
+				fd_cnx_markerror(conn);
+				return EINVAL;
+			}
+			CHECK_FCT(fd_sctp_dtls_handshake_done(conn));
+			fd_cnx_addstate(conn, CC_STATUS_DTLS_ESTABLISHED);
+			CHECK_POSIX(pthread_create(&conn->cc_rcvthr, NULL, rcvthr_dtls, conn));
+#else
 			TODO("Signal the dtls_push function that multiple streams can be used from this point.");
 			TODO("Create DTLS rcvthr (must reassembly based on seq numbers & stream id ?)");
 			return ENOTSUP;
+#endif
 		}
 	}
 
@@ -1638,7 +1983,15 @@ static int send_simple(struct cnxctx * conn, unsigned char * buf, size_t len)
 	return 0;
 }
 
-/* Send a message -- this is synchronous -- and we assume it's never called by several threads at the same time (on the same conn), so we don't protect. */
+void fd_cnx_abort_io(struct cnxctx *conn)
+{
+	CHECK_PARAMS_DO(conn, return);
+	fd_cnx_markerror(conn);
+	if (conn->cc_socket > 0 && shutdown(conn->cc_socket, SHUT_RDWR) != 0 && errno != ENOTCONN)
+		LOG_E("Cannot interrupt peer connection: %s", strerror(errno));
+}
+
+/* Send a message synchronously; callers serialize sends on a peer connection. */
 int fd_cnx_send(struct cnxctx * conn, unsigned char * buf, size_t len)
 {
 	TRACE_ENTRY("%p %p %zd", conn, buf, len);
@@ -1697,8 +2050,11 @@ int fd_cnx_send(struct cnxctx * conn, unsigned char * buf, size_t len)
 				}
 			} else {
 				/* DTLS */
-				/* Multistream is handled at lower layer in the push/pull function */
-				CHECK_FCT( send_simple(conn, buf, len) );
+#ifdef ENABLE_DTLS_SCTP
+				CHECK_FCT(fd_sctp_dtls_send(conn, buf, len));
+#else
+				CHECK_FCT(ENOTSUP);
+#endif
 			}
 		}
 		break;
@@ -1729,15 +2085,33 @@ void fd_cnx_destroy(struct cnxctx * conn)
 
 	/* Initiate shutdown of the TLS session(s): call gnutls_bye(WR), then read until error */
 	if (fd_cnx_teststate(conn, CC_STATUS_TLS)) {
+		/* This is the only place where close_notify is sent (receiver threads never write on the session).
+		   Nothing is sent after a fatal error, but after an orderly shutdown from the peer we still reply. */
+		int bye_ok = (! fd_cnx_teststate(conn, CC_STATUS_ERROR )) || fd_cnx_teststate(conn, CC_STATUS_EOF);
 #ifndef DISABLE_SCTP
 		int dtls = fd_cnx_uses_dtls(conn);
+#ifdef ENABLE_DTLS_SCTP
+		if (dtls) {
+			if (bye_ok && fd_cnx_teststate(conn, CC_STATUS_DTLS_ESTABLISHED))
+				CHECK_FCT_DO(fd_sctp_dtls_bye(conn), fd_cnx_markerror(conn));
+			if (fd_cnx_teststate(conn, CC_STATUS_ERROR) && !fd_cnx_teststate(conn, CC_STATUS_EOF))
+				CHECK_SYS_DO(shutdown(conn->cc_socket, SHUT_RD), );
+			if (conn->cc_rcvthr != (pthread_t)NULL) {
+				CHECK_POSIX_DO(pthread_join(conn->cc_rcvthr, NULL), );
+				conn->cc_rcvthr = (pthread_t)NULL;
+			}
+			gnutls_deinit(conn->cc_tls_para.session);
+			conn->cc_tls_para.session = NULL;
+			fd_sctp_dtls_destroy(conn);
+		} else
+#endif
 		if ((!dtls) && (conn->cc_sctp_para.pairs > 1)) {
-			if (! fd_cnx_teststate(conn, CC_STATUS_ERROR )) {
+			if (bye_ok) {
 				/* Bye on master session */
-				CHECK_GNUTLS_DO( gnutls_bye(conn->cc_tls_para.session, GNUTLS_SHUT_WR), fd_cnx_markerror(conn) );
+				CHECK_GNUTLS_DO( gnutls_bye(conn->cc_tls_para.session, GNUTLS_SHUT_WR), { fd_cnx_markerror(conn); bye_ok = 0; } );
 			}
 
-			if (! fd_cnx_teststate(conn, CC_STATUS_ERROR ) ) {
+			if (bye_ok) {
 				/* and other stream pairs */
 				fd_sctp3436_bye(conn);
 			}
@@ -1746,8 +2120,10 @@ void fd_cnx_destroy(struct cnxctx * conn)
 				/* Now wait for all decipher threads to terminate */
 				fd_sctp3436_waitthreadsterm(conn);
 			} else {
-				/* Abort the threads, the connection is dead already */
-				fd_sctp3436_stopthreads(conn);
+				/* The connection is dead already. Do not cancel the threads: one canceled inside gnutls_record_recv
+				   leaks the buffer GnuTLS is filling. Wake them up and let them end by themselves. */
+				fd_sctp3436_wakeup(conn);
+				fd_sctp3436_waitthreadsterm(conn);
 			}
 
 			/* Deinit gnutls resources */
@@ -1763,20 +2139,20 @@ void fd_cnx_destroy(struct cnxctx * conn)
 		} else {
 #endif /* DISABLE_SCTP */
 		/* We are TLS, but not using the sctp3436 wrapper layer */
-			if (! fd_cnx_teststate(conn, CC_STATUS_ERROR ) ) {
+			if (bye_ok) {
 				/* Master session */
 				CHECK_GNUTLS_DO( gnutls_bye(conn->cc_tls_para.session, GNUTLS_SHUT_WR), fd_cnx_markerror(conn) );
 			}
 
-			if (! fd_cnx_teststate(conn, CC_STATUS_ERROR ) ) {
-				/* In this case, just wait for thread rcvthr_tls_single to terminate */
-				if (conn->cc_rcvthr != (pthread_t)NULL) {
-					CHECK_POSIX_DO(  pthread_join(conn->cc_rcvthr, NULL), /* continue */  );
-					conn->cc_rcvthr = (pthread_t)NULL;
-				}
-			} else {
-				/* Cancel the receiver thread in case it did not already terminate */
-				CHECK_FCT_DO( fd_thr_term(&conn->cc_rcvthr), /* continue */ );
+			if (fd_cnx_teststate(conn, CC_STATUS_ERROR) && !fd_cnx_teststate(conn, CC_STATUS_EOF)) {
+				CHECK_SYS_DO( shutdown(conn->cc_socket, SHUT_RD), /* continue */ );
+			}
+
+			/* Unblock fatal teardown even if incoming traffic prevents a receive timeout.
+			   Do not cancel inside GnuTLS: its partially filled receive buffer would leak. */
+			if (conn->cc_rcvthr != (pthread_t)NULL) {
+				CHECK_POSIX_DO(  pthread_join(conn->cc_rcvthr, NULL), /* continue */  );
+				conn->cc_rcvthr = (pthread_t)NULL;
 			}
 
 			/* Free the resources of the TLS session */

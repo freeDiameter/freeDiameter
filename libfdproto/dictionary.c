@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -265,6 +265,8 @@ static void destroy_object_data(struct dict_object * obj)
 
 		case DICT_ENUMVAL:
 			free( obj->data.enumval.enum_name );
+			if (obj->parent->data.type.type_base == AVP_TYPE_OCTETSTRING)
+				free( obj->data.enumval.enum_value.os.data );
 			break;
 
 		case DICT_AVP:
@@ -1258,14 +1260,14 @@ DECLARE_FD_DUMP_PROTOTYPE(fd_dict_dump, struct dictionary * dict)
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "\n {dict}(@%p): VENDORS / AVP / RULES\n", dict), goto error);
 	CHECK_MALLOC_DO( dump_object (FD_DUMP_STD_PARAMS, &dict->dict_vendors, 0, 3, 3 ), goto error);
 	for (li = dict->dict_vendors.list[0].next; li != &dict->dict_vendors.list[0]; li = li->next) {
-		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "\n"), return NULL);
+		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "\n"), goto error);
 		CHECK_MALLOC_DO( dump_object (FD_DUMP_STD_PARAMS, li->o, 0, 3, 3 ), goto error);
 	}
 
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "\n {dict}(@%p): APPLICATIONS\n", dict), goto error);
 	CHECK_MALLOC_DO( dump_object (FD_DUMP_STD_PARAMS, &dict->dict_applications, 0, 1, 3 ), goto error);
 	for (li = dict->dict_applications.list[0].next; li != &dict->dict_applications.list[0]; li = li->next) {
-		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "\n"), return NULL);
+		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "\n"), goto error);
 		CHECK_MALLOC_DO( dump_object (FD_DUMP_STD_PARAMS, li->o, 0, 1, 3 ), goto error);
 	}
 
@@ -1532,6 +1534,7 @@ int fd_dict_new ( struct dictionary * dict, enum dict_object_type type, void * d
 	switch (dict_obj_info[type].parent) {
 		case 0:	/* parent is forbidden */
 			CHECK_PARAMS_DO( parent == NULL, goto error_param );
+			/* fall through */
 
 		case 1:	/* parent is optional */
 			if (parent == NULL)
@@ -2056,7 +2059,10 @@ int fd_dict_init ( struct dictionary ** dict)
 	new->dict_eyec = DICT_EYECATCHER;
 
 	/* Initialize the lock for the dictionary */
-	CHECK_POSIX(  pthread_rwlock_init(&new->dict_lock, NULL)  );
+	CHECK_POSIX_DO( pthread_rwlock_init(&new->dict_lock, NULL), {
+		free(new);
+		return __ret__;
+	} );
 
 	/* Initialize the sentinel for vendors and AVP lists */
 	init_object( &new->dict_vendors, DICT_VENDOR );
@@ -2192,7 +2198,7 @@ uint32_t * fd_dict_get_vendorid_list(struct dictionary * dict)
 	}
 out:
 	/* Release the lock */
-	CHECK_POSIX_DO(  pthread_rwlock_unlock(&dict->dict_lock), return NULL  );
+	CHECK_POSIX_DO(  pthread_rwlock_unlock(&dict->dict_lock), { free(ret); return NULL; }  );
 
 	return ret;
 }

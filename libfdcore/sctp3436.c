@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -218,6 +218,9 @@ static ssize_t sctp3436_pull(gnutls_transport_ptr_t tr, void * buf, size_t len)
 		int ev;
 		CHECK_FCT_DO( errno = fd_event_get(ctx->raw_recv, &ev, &ctx->partial.bufsz, (void *)&ctx->partial.buf), goto error );
 		if (ev == FDEVP_CNX_ERROR) {
+			/* The master session can be read by two threads at once (the decipher thread, and the handshake of the other
+			   streams). Only one error event is posted, so keep it for the other reader, or it would wait forever. */
+			CHECK_FCT_DO( fd_event_send(ctx->raw_recv, FDEVP_CNX_ERROR, 0, NULL), /* continue */ );
 			/* Documentations says to return 0 on connection closed, but it does hang within gnutls_handshake */
 			return -1;
 		}
@@ -356,6 +359,7 @@ static int sr_store (void *dbf, gnutls_datum_t key, gnutls_datum_t data)
 	struct sr_store * sto = (struct sr_store *)dbf;
 	struct fd_list * li;
 	struct sr_data * sr;
+	struct sr_data * new_sr = NULL;
 	int match = 0;
 	int ret = 0;
 
@@ -384,23 +388,29 @@ static int sr_store (void *dbf, gnutls_datum_t key, gnutls_datum_t data)
 	}
 
 	/* Create a new entry */
-	CHECK_MALLOC_DO( sr = malloc(sizeof(struct sr_data)), { ret = -1; goto out; } );
-	memset(sr, 0, sizeof(struct sr_data));
+	CHECK_MALLOC_DO( new_sr = malloc(sizeof(struct sr_data)), { ret = -1; goto out; } );
+	memset(new_sr, 0, sizeof(struct sr_data));
 
-	fd_list_init(&sr->chain, sr);
+	fd_list_init(&new_sr->chain, new_sr);
 
-	CHECK_MALLOC_DO( sr->key.data = malloc(key.size), { ret = -1; goto out; } );
-	sr->key.size = key.size;
-	memcpy(sr->key.data, key.data, key.size);
+	CHECK_MALLOC_DO( new_sr->key.data = malloc(key.size), { ret = -1; goto out; } );
+	new_sr->key.size = key.size;
+	memcpy(new_sr->key.data, key.data, key.size);
 
-	CHECK_MALLOC_DO( sr->data.data = malloc(data.size), { ret = -1; goto out; } );
-	sr->data.size = data.size;
-	memcpy(sr->data.data, data.data, data.size);
+	CHECK_MALLOC_DO( new_sr->data.data = malloc(data.size), { ret = -1; goto out; } );
+	new_sr->data.size = data.size;
+	memcpy(new_sr->data.data, data.data, data.size);
 
 	/* Save this new entry in the list, we are done */
-	fd_list_insert_before(li, &sr->chain);
+	fd_list_insert_before(li, &new_sr->chain);
+	new_sr = NULL;
 
 out:
+	if (new_sr) {
+		free(new_sr->key.data);
+		free(new_sr->data.data);
+		free(new_sr);
+	}
 	CHECK_POSIX_DO( pthread_rwlock_unlock(&sto->lock), return -1 );
 	return ret;
 }
@@ -659,11 +669,12 @@ void fd_sctp3436_bye(struct cnxctx * conn)
 
 	CHECK_PARAMS_DO( conn && conn->cc_sctp3436_data.array, return );
 
-	/* End all TLS sessions, in series (not as efficient as parallel, but simpler) */
+	/* End all TLS sessions, in series (not as efficient as parallel, but simpler). Stop at the first failure. */
 	for (i = 1; i < conn->cc_sctp_para.pairs; i++) {
-		if ( ! fd_cnx_teststate(conn, CC_STATUS_ERROR)) {
-			CHECK_GNUTLS_DO( gnutls_bye(conn->cc_sctp3436_data.array[i].session, GNUTLS_SHUT_WR), fd_cnx_markerror(conn) );
-		}
+		int failed = 0;
+		CHECK_GNUTLS_DO( gnutls_bye(conn->cc_sctp3436_data.array[i].session, GNUTLS_SHUT_WR), { fd_cnx_markerror(conn); failed = 1; } );
+		if (failed)
+			break;
 	}
 }
 
@@ -700,6 +711,20 @@ void fd_sctp3436_gnutls_deinit_others(struct cnxctx * conn)
 	}
 }
 
+
+/* Wake up the decipher threads blocked in the pull function, so that they end by themselves */
+void fd_sctp3436_wakeup(struct cnxctx * conn)
+{
+	uint16_t i;
+
+	CHECK_PARAMS_DO( conn && conn->cc_sctp3436_data.array, return );
+
+	for (i = 0; i < conn->cc_sctp_para.pairs; i++) {
+		if (conn->cc_sctp3436_data.array[i].raw_recv) {
+			CHECK_FCT_DO( fd_event_send(conn->cc_sctp3436_data.array[i].raw_recv, FDEVP_CNX_ERROR, 0, NULL), /* continue */ );
+		}
+	}
+}
 
 /* Stop all receiver threads */
 void fd_sctp3436_stopthreads(struct cnxctx * conn)

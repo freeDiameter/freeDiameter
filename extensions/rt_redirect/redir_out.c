@@ -3,7 +3,7 @@
 * Authors: Sebastien Decugis <sdecugis@freediameter.net>						 *
 * and Thomas Klausner <tk@giga.or.at>									 *
 *													 *
-* Copyright (c) 2013, 2014, WIDE Project and NICT							 *
+* Copyright (c) 2023, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *

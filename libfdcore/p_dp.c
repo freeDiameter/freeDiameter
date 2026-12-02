@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -34,6 +34,7 @@
 *********************************************************************************************************/
 
 #include "fdcore-internal.h"
+#include <freeDiameter/discovery.h>
 
 /* This file contains code to handle Disconnect Peer messages (DPR and DPA) */
 
@@ -60,6 +61,15 @@ int fd_p_dp_newdelay(struct fd_peer * peer)
 }
 
 /* Handle a received message */
+static int start_grace_deadline(struct fd_peer *peer)
+{
+	if (!peer->p_grace_deadline.tv_sec) {
+		CHECK_SYS(clock_gettime(CLOCK_MONOTONIC, &peer->p_grace_deadline));
+		peer->p_grace_deadline.tv_sec += DPR_TIMEOUT;
+	}
+	return 0;
+}
+
 int fd_p_dp_handle(struct msg ** msg, int req, struct fd_peer * peer)
 {
 	long to_receive, to_send;
@@ -81,6 +91,16 @@ int fd_p_dp_handle(struct msg ** msg, int req, struct fd_peer * peer)
 
 			/* save the cause */
 			peer->p_hdr.info.runtime.pir_lastDC = hdr->avp_value->u32;
+			/* Only an authenticated, authorized OPEN peer may suppress
+			 * future discovery attempts with a DPR cause. */
+			if (peer->p_discovery && peer->p_discovery_open_reported) {
+				if (hdr->avp_value->u32 == ACV_DC_BUSY)
+					fd_peer_discovery_notify(peer, FD_DISCOVERY_PEER_BUSY);
+				else if (hdr->avp_value->u32 == ACV_DC_NOT_FRIEND)
+					fd_peer_discovery_notify(peer, FD_DISCOVERY_PEER_NOT_FRIEND);
+				else
+					fd_peer_discovery_notify(peer, ECONNRESET);
+			}
 		}
 		if (TRACE_BOOL(INFO)) {
 			if (dc) {
@@ -109,36 +129,19 @@ int fd_p_dp_handle(struct msg ** msg, int req, struct fd_peer * peer)
 		CHECK_FCT( fd_msg_new_answer_from_req ( fd_g_config->cnf_dict, msg, 0 ) );
 		CHECK_FCT( fd_msg_rescode_set( *msg, "DIAMETER_SUCCESS", NULL, NULL, 1 ) );
 		
-		/* Do we have pending exchanges with this peer? */
-		CHECK_FCT( fd_peer_get_load_pending(&peer->p_hdr, &to_receive, &to_send) );
-		
-		if ((to_receive == 0) && (to_send == 0)) {
-			/* No pending exchange, move to CLOSING directly */
-			CHECK_FCT( fd_psm_change_state(peer, STATE_CLOSING) );
-		
-			/* Now send the DPA */
-			CHECK_FCT( fd_out_send( msg, NULL, peer, 0) );
-			
-			/* and move to CLOSED */
-			fd_hook_call(HOOK_PEER_CONNECT_FAILED, NULL, peer, "Connection closed", NULL);
-			fd_psm_cleanup(peer, 0);
-
-			/* Reset the timer for next connection attempt -- we'll retry sooner or later depending on the disconnection cause */
-			fd_psm_next_timeout(peer, 1, fd_p_dp_newdelay(peer));
-		} else {
-			/* We have pending exchanges, we move to CLOSING_GRACE which allows exchanges of answers but
-			not new requests */
-			CHECK_FCT( fd_psm_change_state(peer, STATE_CLOSING_GRACE) );
-			fd_psm_next_timeout(peer, 0, GRACE_TIMEOUT);
-			
-			/* Now send the DPA */
-			CHECK_FCT( fd_out_send( msg, NULL, peer, 0) );
-		}
+		/* A request on another SCTP stream may still be in flight. */
+		CHECK_FCT(start_grace_deadline(peer));
+		CHECK_FCT( fd_psm_change_state(peer, STATE_CLOSING_GRACE) );
+		CHECK_FCT( fd_psm_next_timeout(peer, 0, GRACE_TIMEOUT) );
+		CHECK_FCT( fd_out_send( msg, NULL, peer, 0) );
 	} else {
 		/* We received a DPA */
 		int curstate = fd_peer_getstate(peer);
 		if (curstate != STATE_CLOSING_GRACE) {
 			TRACE_DEBUG(INFO, "Ignoring DPA received in state %s", STATE_STR(curstate));
+			CHECK_FCT(fd_msg_free(*msg));
+			*msg = NULL;
+			return 0;
 		}
 			
 		/* In theory, we should control the Result-Code AVP. But since we will not go back to OPEN state here anyway, let's skip it */
@@ -151,12 +154,9 @@ int fd_p_dp_handle(struct msg ** msg, int req, struct fd_peer * peer)
 		CHECK_FCT( fd_peer_get_load_pending(&peer->p_hdr, &to_receive, &to_send) );
 		if ((to_receive != 0) || (to_send != 0)) {
 			TRACE_DEBUG(INFO, "Received DPA but pending load: [%ld, %ld], giving grace delay before closing", to_receive, to_send);
-			fd_psm_next_timeout(peer, 0, GRACE_TIMEOUT);
-			peer->p_flags.pf_localterm = 1;
-		} else {
-			/* otherwise, go to CLOSING state, the psm will handle terminating the connection */
-			CHECK_FCT( fd_psm_change_state(peer, STATE_CLOSING) );
 		}
+		CHECK_FCT( fd_psm_next_timeout(peer, 0, GRACE_TIMEOUT) );
+		peer->p_flags.pf_localterm = 1;
 	}
 	
 	return 0;
@@ -170,6 +170,7 @@ int fd_p_dp_initiate(struct fd_peer * peer, char * reason)
 	struct avp * avp = NULL;
 	struct dict_enumval_request er;
 	union avp_value val;
+	int ret;
 	
 	TRACE_ENTRY("%p %p", peer, reason);
 	
@@ -177,32 +178,41 @@ int fd_p_dp_initiate(struct fd_peer * peer, char * reason)
 	CHECK_FCT( fd_msg_new ( fd_dict_cmd_DPR, MSGFL_ALLOC_ETEID, &msg ) );
 	
 	/* Add the Origin information */
-	CHECK_FCT( fd_msg_add_origin ( msg, 0 ) );
+	CHECK_FCT_DO( fd_msg_add_origin ( msg, 0 ), { ret = __ret__; goto cleanup; } );
 	
 	/* Add the Disconnect-Cause */
-	CHECK_FCT( fd_msg_avp_new ( fd_dict_avp_DC, 0, &avp ) );
+	CHECK_FCT_DO( fd_msg_avp_new ( fd_dict_avp_DC, 0, &avp ), { ret = __ret__; goto cleanup; } );
 	
 	/* Search the value in the dictionary */
 	memset(&er, 0, sizeof(er));
-	CHECK_FCT( fd_dict_search( fd_g_config->cnf_dict, DICT_TYPE, TYPE_OF_AVP, fd_dict_avp_DC, &er.type_obj, ENOENT )  );
+	CHECK_FCT_DO( fd_dict_search( fd_g_config->cnf_dict, DICT_TYPE, TYPE_OF_AVP, fd_dict_avp_DC, &er.type_obj, ENOENT ), { ret = __ret__; goto cleanup; } );
 	er.search.enum_name = reason ?: "REBOOTING";
-	CHECK_FCT_DO( fd_dict_search( fd_g_config->cnf_dict, DICT_ENUMVAL, ENUMVAL_BY_STRUCT, &er, &dictobj, ENOENT ), { ASSERT(0); /* internal error: unknown reason */ }  );
-	CHECK_FCT( fd_dict_getval( dictobj, &er.search ) );
+	CHECK_FCT_DO( fd_dict_search( fd_g_config->cnf_dict, DICT_ENUMVAL, ENUMVAL_BY_STRUCT, &er, &dictobj, ENOENT ), { ret = __ret__; goto cleanup; } );
+	CHECK_FCT_DO( fd_dict_getval( dictobj, &er.search ), { ret = __ret__; goto cleanup; } );
 	
 	/* Set the value in the AVP */
 	val.u32 = er.search.enum_value.u32;
-	CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
-	CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+	CHECK_FCT_DO( fd_msg_avp_setvalue( avp, &val ), { ret = __ret__; goto cleanup; } );
+	CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ), { ret = __ret__; goto cleanup; } );
+	avp = NULL;
 	
 	/* Save the value also in the peer */
 	peer->p_hdr.info.runtime.pir_lastDC = val.u32;
 	
 	/* Update the peer state and timer */
-	CHECK_FCT( fd_psm_change_state(peer, STATE_CLOSING_GRACE) );
-	fd_psm_next_timeout(peer, 0, DPR_TIMEOUT);
+	CHECK_FCT_DO( start_grace_deadline(peer), { ret = __ret__; goto cleanup; } );
+	peer->p_flags.pf_localterm = 1;
+	CHECK_FCT_DO( fd_psm_change_state(peer, STATE_CLOSING_GRACE), { ret = __ret__; goto cleanup; } );
+	CHECK_FCT_DO( fd_psm_next_timeout(peer, 0, DPR_TIMEOUT), { ret = __ret__; goto cleanup; } );
 	
 	/* Now send the DPR message */
 	CHECK_FCT_DO( fd_out_send(&msg, NULL, peer, 0), /* ignore since we are on timeout anyway */ );
 	
-	return 0;
+	ret = 0;
+cleanup:
+	if (avp)
+		CHECK_FCT_DO( fd_msg_free(avp), );
+	if (msg)
+		CHECK_FCT_DO( fd_msg_free(msg), );
+	return ret;
 }

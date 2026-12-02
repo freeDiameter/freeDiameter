@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -239,7 +239,7 @@ static char * print_char(char c)
 	if (c >= 32 && c < 127)
 		sprintf(print_char_buf, "%c", c);
 	else
-		sprintf(print_char_buf, "<%02x>", c);
+		sprintf(print_char_buf, "<%02x>", (uint8_t)c);
 	return print_char_buf;
 }
 

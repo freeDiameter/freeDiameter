@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2013, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -93,21 +93,34 @@ static int fd_tcp_setsockopt(int family, int sk)
 /* Create a socket server and bind it */
 int fd_tcp_create_bind_server( int * sock, sSA * sa, socklen_t salen )
 {
+	int ret;
 	TRACE_ENTRY("%p %p %d", sock, sa, salen);
 	
 	CHECK_PARAMS(  sock && sa  );
 	
 	/* Create the socket */
-	CHECK_SYS(  *sock = socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP)  );
+	*sock = socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP);
+	if (*sock < 0)
+		return errno;
 
 	/* Set the socket options */
-	CHECK_FCT(  fd_tcp_setsockopt(sa->sa_family, *sock)  );
+	ret = fd_tcp_setsockopt(sa->sa_family, *sock);
+	if (ret)
+		goto error;
 	
 	/* Bind the socket */
-	CHECK_SYS(  bind( *sock, sa, salen )  );
+	if (bind(*sock, sa, salen) < 0) {
+		ret = errno;
+		goto error;
+	}
 			
 	/* We're done */
 	return 0;
+
+error:
+	close(*sock);
+	*sock = -1;
+	return ret;
 }
 
 /* Allow clients connections on server sockets */
@@ -119,31 +132,46 @@ int fd_tcp_listen( int sock )
 }
 
 /* Create a client socket and connect to remote server */
-int fd_tcp_client( int *sock, sSA * sa, socklen_t salen )
+int fd_tcp_client( int *sock, sSA * sa, socklen_t salen, sSA * local_sa, socklen_t local_salen )
 {
 	int ret = 0;
 	int s;
 	
-	TRACE_ENTRY("%p %p %d", sock, sa, salen);
-	CHECK_PARAMS( sock && (*sock <= 0) && sa && salen );
+	TRACE_ENTRY("%p %p %d %p %d", sock, sa, salen, local_sa, local_salen);
+	CHECK_PARAMS( sock && (*sock <= 0) && sa && salen &&
+		      ((!local_sa && !local_salen) ||
+		       (local_sa && local_salen && local_sa->sa_family == sa->sa_family)) );
 	
 	/* Create the socket */
 	CHECK_SYS(  s = socket(sa->sa_family, SOCK_STREAM, IPPROTO_TCP)  );
 	
 	/* Set the socket options */
-	CHECK_FCT(  fd_tcp_setsockopt(sa->sa_family, s)  );
+	ret = fd_tcp_setsockopt(sa->sa_family, s);
+	if (ret) {
+		CHECK_SYS_DO( close(s), /* continue */ );
+		*sock = -1;
+		return ret;
+	}
 	
 	/* Cleanup if we are cancelled */
 	pthread_cleanup_push(fd_cleanup_socket, &s);
 	
-	/* Try connecting to the remote address */
-	ret = connect(s, sa, salen);
+	/* Bind to a selected local address, when requested. */
+	if (local_sa && bind(s, local_sa, local_salen) < 0) {
+		ret = errno;
+		LOG_A("bind returned an error: %s", strerror(ret));
+	} else {
+		/* Try connecting to the remote address */
+		ret = connect(s, sa, salen);
+		if (ret < 0) {
+			ret = errno;
+			LOG_A("connect returned an error: %s", strerror(ret));
+		}
+	}
 	
 	pthread_cleanup_pop(0);
 	
-	if (ret < 0) {
-		ret = errno;
-		LOG_A( "connect returned an error: %s", strerror(ret));
+	if (ret != 0) {
 		CHECK_SYS_DO( close(s), /* continue */ );
 		*sock = -1;
 		return ret;
