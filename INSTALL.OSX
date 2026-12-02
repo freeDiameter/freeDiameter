@@ -23,3 +23,9 @@ ctest --output-on-failure
 
 SCTP is disabled in this configuration because the current macOS CI job does
 not validate it. See `INSTALL` for general build requirements and test notes.
+
+The installed daemon, libraries and extensions use paths relative to their
+own locations to find the freeDiameter libraries. Keep their configured
+relative layout when moving an installation. CTest checks the installed
+daemon and, when enabled, the `acl_wl` extension without library-path
+environment variables; it does not exercise a live peer connection.

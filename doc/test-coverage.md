@@ -13,6 +13,8 @@ unless explicitly enabled.
 | Test | Main coverage |
 | --- | --- |
 | `test_find_modules` | PostgreSQL and Gcrypt CMake find modules: cached results, quiet output, and required missing dependencies. |
+| `test_install_paths` | On macOS, runs the installed daemon and loads `acl_wl` when enabled, after relocating the installation. Registered for relative install destinations without parent-directory traversal only. |
+| `test_extension_build_tree` | Loads the built `acl_wl` module independently, when enabled, without preloading the freeDiameter libraries. |
 | `testsctp` | SCTP socket operations and message streams; it does no SCTP work when built with `DISABLE_SCTP`. |
 | `testostr` | Octet-string hashing and Diameter identity operations. |
 | `testfifo` | FIFO operations, timeouts, concurrent access, cancellation, thresholds, and queue limits, including waking blocked producers when limits change. |

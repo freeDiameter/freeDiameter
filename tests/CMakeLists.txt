@@ -6,6 +6,35 @@ ADD_TEST(NAME test_find_modules COMMAND ${CMAKE_COMMAND}
 	-DEMPTY_ROOT=${CMAKE_CURRENT_BINARY_DIR}/find_modules_empty
 	-P ${CMAKE_CURRENT_SOURCE_DIR}/test_find_modules.cmake)
 
+ADD_EXECUTABLE(test_extension_dlopen test_extension_dlopen.c)
+TARGET_LINK_LIBRARIES(test_extension_dlopen ${CMAKE_DL_LIBS})
+IF(TARGET acl_wl)
+	ADD_TEST(NAME test_extension_build_tree COMMAND test_extension_dlopen $<TARGET_FILE:acl_wl>)
+	SET_TESTS_PROPERTIES(test_extension_build_tree PROPERTIES
+		ENVIRONMENT "LD_LIBRARY_PATH=;DYLD_LIBRARY_PATH=;DYLD_FALLBACK_LIBRARY_PATH=")
+ENDIF()
+IF(APPLE AND NOT IS_ABSOLUTE "${INSTALL_LIBRARY_SUFFIX}" AND
+   NOT IS_ABSOLUTE "${INSTALL_DAEMON_SUFFIX}" AND
+   NOT IS_ABSOLUTE "${INSTALL_EXTENSIONS_SUFFIX}" AND
+   NOT "${INSTALL_LIBRARY_SUFFIX}" MATCHES "(^|/)\\.\\.(/|$)" AND
+   NOT "${INSTALL_DAEMON_SUFFIX}" MATCHES "(^|/)\\.\\.(/|$)" AND
+   NOT "${INSTALL_EXTENSIONS_SUFFIX}" MATCHES "(^|/)\\.\\.(/|$)")
+	IF(TARGET acl_wl)
+		SET(HAS_ACL TRUE)
+	ELSE()
+		SET(HAS_ACL FALSE)
+	ENDIF()
+	ADD_TEST(NAME test_install_paths COMMAND ${CMAKE_COMMAND}
+		"-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+		"-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/install_paths"
+		"-DBIN_DIR=${INSTALL_DAEMON_SUFFIX}"
+		"-DEXT_DIR=${INSTALL_EXTENSIONS_SUFFIX}"
+		"-DCONFIG=$<CONFIG>"
+		"-DLOADER=$<TARGET_FILE:test_extension_dlopen>"
+		"-DHAS_ACL=${HAS_ACL}"
+		-P "${CMAKE_CURRENT_SOURCE_DIR}/test_install_paths.cmake")
+ENDIF()
+
 # give the possibility to configure the timeout duration for the tests
 OPTION(TEST_TIMEOUT "Timeout for the tests, in seconds (default: 120)?")
 IF(TEST_TIMEOUT)

@@ -69,6 +69,18 @@ jobs:
         working-directory: ${{runner.workspace}}/build
         run: |
           ctest -V -C Release
+      - name: test custom macOS installation layout
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          cmake -S "${{github.workspace}}" -B "${{runner.workspace}}/build-custom" \
+            -DDISABLE_SCTP:BOOL=ON \
+            -DBISON_EXECUTABLE="$(brew --prefix bison)/bin/bison" \
+            -DINSTALL_DAEMON_SUFFIX:PATH=custom/bin \
+            -DINSTALL_LIBRARY_SUFFIX:PATH=custom/libraries \
+            -DINSTALL_EXTENSIONS_SUFFIX:PATH=custom/plugins
+          cmake --build "${{runner.workspace}}/build-custom" --config Release
+          cd "${{runner.workspace}}/build-custom"
+          ctest -C Release --output-on-failure -R '^(test_install_paths|test_extension_build_tree)$'
 
   multi-peer:
     runs-on: ubuntu-24.04
