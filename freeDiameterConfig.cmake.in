@@ -1,0 +1,15 @@
+set(freeDiameter_VERSION @FD_PROJECT_VERSION_MAJOR@.@FD_PROJECT_VERSION_MINOR@.@FD_PROJECT_VERSION_REV@)
+
+@PACKAGE_INIT@
+
+set_and_check(freeDiameter_LIB_DIR "@PACKAGE_INSTALL_LIBRARY_SUFFIX@")
+set(_freeDiameter_include_dir "@PACKAGE_FD_INSTALL_INCLUDE_ROOT@")
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+find_dependency(GnuTLS)
+
+include("${CMAKE_CURRENT_LIST_DIR}/freeDiameter-targets.cmake")
+set_property(TARGET libfdproto PROPERTY INTERFACE_INCLUDE_DIRECTORIES "${_freeDiameter_include_dir}")
+set_property(TARGET libfdcore PROPERTY INTERFACE_INCLUDE_DIRECTORIES "${GNUTLS_INCLUDE_DIRS}")
+unset(_freeDiameter_include_dir)
+check_required_components(freeDiameter)

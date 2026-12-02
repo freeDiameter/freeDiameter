@@ -77,10 +77,11 @@ jobs:
             -DBISON_EXECUTABLE="$(brew --prefix bison)/bin/bison" \
             -DINSTALL_DAEMON_SUFFIX:PATH=custom/bin \
             -DINSTALL_LIBRARY_SUFFIX:PATH=custom/libraries \
-            -DINSTALL_EXTENSIONS_SUFFIX:PATH=custom/plugins
+            -DINSTALL_EXTENSIONS_SUFFIX:PATH=custom/plugins \
+            -DINSTALL_HEADERS_SUFFIX:PATH=custom/include/freeDiameter
           cmake --build "${{runner.workspace}}/build-custom" --config Release
           cd "${{runner.workspace}}/build-custom"
-          ctest -C Release --output-on-failure -R '^(test_install_paths|test_extension_build_tree)$'
+          ctest -C Release --output-on-failure -R '^(test_install_paths|test_extension_build_tree|test_install_package)$'
 
   multi-peer:
     runs-on: ubuntu-24.04

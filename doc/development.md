@@ -23,6 +23,22 @@ Use the generated header from the same build as the libraries.
 changes, applications and extensions linked to an earlier SONAME need
 matching libraries or a rebuild against the new ones.
 
+An installed CMake package is available when both the `freeDiameter-common`
+and `freeDiameter-dev` components are installed, along with GnuTLS development
+files and thread support. For example:
+
+```cmake
+find_package(freeDiameter 2.0 CONFIG REQUIRED)
+target_link_libraries(my_target PRIVATE libfdcore)
+```
+
+`libfdcore` also links `libfdproto`; applications needing only the protocol
+library can use `libfdproto` instead. Set `CMAKE_PREFIX_PATH` to the install
+prefix, or `freeDiameter_DIR` to the directory containing
+`freeDiameterConfig.cmake` for a nonstandard library location. The installed
+headers must retain the `freeDiameter` directory name so the public includes
+resolve. Link any third-party APIs used directly by the application separately.
+
 Standalone `libfdproto` users call `fd_libproto_init()` before other library
 functions and `fd_libproto_fini()` on termination. When using `libfdcore`,
 `fd_core_initialize()` initializes `libfdproto` as well. The daemon calls
