@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2021, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -38,14 +38,14 @@
 
 /* For development only : */
 %debug
-%error-verbose
+%define parse.error verbose
 
 /* The parser receives the configuration file filename as parameter */
 %parse-param {char * conffile}
 
 /* Keep track of location */
 %locations
-%pure-parser
+%define api.pure
 
 %{
 #include "rtereg.h"
@@ -54,6 +54,7 @@
 /* Forward declaration */
 int yyparse(char * conffile);
 void rtereg_confrestart(FILE *input_file);
+int rtereg_conflex_destroy(void);
 
 /* Parse the configuration file */
 int rtereg_conf_handle(char * conffile)
@@ -75,6 +76,7 @@ int rtereg_conf_handle(char * conffile)
 	ret = yyparse(conffile);
 
 	fclose(rtereg_confin);
+	CHECK_FCT(rtereg_conflex_destroy());
 
 	if (rtereg_conf[rtereg_conf_size-1].finished == 0) {
 		LOG_E("[rt_ereg] configuration invalid, AVP ended without OCTETSTRING AVP");

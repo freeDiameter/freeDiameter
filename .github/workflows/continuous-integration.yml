@@ -1,6 +1,9 @@
 name: build
 on: [push]
 
+permissions:
+  contents: read
+
 jobs:
   all:
     runs-on: ${{ matrix.os }}
@@ -9,7 +12,13 @@ jobs:
 #        os: [macos-latest, ubuntu-latest, windows-latest]
         os: [macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+      - name: check documentation links
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          python3 tests/check_doc_links.py
+          python3 -B tests/test_doc_links.py
+          python3 -B tests/test_single_host_certs.py
       - name: install dependencies (Linux)
         if: ${{ runner.os == 'Linux' }}
         run: |
@@ -25,8 +34,7 @@ jobs:
           rm -f /usr/local/bin/pydoc*
           rm -f /usr/local/bin/python3*
           brew update
-          brew upgrade
-          brew install gnutls libgcrypt libidn2
+          brew install bison gnutls libgcrypt libidn2
 #      - name: install dependencies (Windows)
 #        if: ${{ runner.os == 'Windows' }}
 #        uses: lukka/run-vcpkg@v7
@@ -47,7 +55,7 @@ jobs:
         if: ${{ runner.os == 'macOS' }}
         working-directory: ${{runner.workspace}}/build
         run: |
-          cmake -DDISABLE_SCTP:BOOL=ON ${{github.workspace}}
+          cmake -DDISABLE_SCTP:BOOL=ON -DBISON_EXECUTABLE="$(brew --prefix bison)/bin/bison" ${{github.workspace}}
 #      - name: configure (Windows)
 #        if: ${{ runner.os == 'Windows' }}
 #        working-directory: ${{runner.workspace}}/build
@@ -61,3 +69,203 @@ jobs:
         working-directory: ${{runner.workspace}}/build
         run: |
           ctest -V -C Release
+      - name: test custom macOS installation layout
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          cmake -S "${{github.workspace}}" -B "${{runner.workspace}}/build-custom" \
+            -DDISABLE_SCTP:BOOL=ON \
+            -DBISON_EXECUTABLE="$(brew --prefix bison)/bin/bison" \
+            -DINSTALL_DAEMON_SUFFIX:PATH=custom/bin \
+            -DINSTALL_LIBRARY_SUFFIX:PATH=custom/libraries \
+            -DINSTALL_EXTENSIONS_SUFFIX:PATH=custom/plugins
+          cmake --build "${{runner.workspace}}/build-custom" --config Release
+          cd "${{runner.workspace}}/build-custom"
+          ctest -C Release --output-on-failure -R '^(test_install_paths|test_extension_build_tree)$'
+
+  multi-peer:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tls: "OFF", sctp: "OFF", dtls: "OFF", auth: "default" }
+          - { tls: "OFF", sctp: "ON", dtls: "OFF", auth: "default" }
+          - { tls: "ON", sctp: "OFF", dtls: "OFF", auth: "default" }
+          - { tls: "ON", sctp: "ON", dtls: "OFF", auth: "default" }
+          - { tls: "OFF", sctp: "OFF", dtls: "ON", auth: "default" }
+          - { tls: "OFF", sctp: "ON", dtls: "ON", auth: "0" }
+          - { tls: "OFF", sctp: "ON", dtls: "ON", auth: "1" }
+          - { tls: "ON", sctp: "OFF", dtls: "ON", auth: "default" }
+          - { tls: "ON", sctp: "ON", dtls: "ON", auth: "0" }
+          - { tls: "ON", sctp: "ON", dtls: "ON", auth: "1" }
+    steps:
+      - uses: actions/checkout@v6
+      - name: install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison curl flex gdb iproute2 kmod libsctp-dev libgnutls28-dev libgcrypt-dev libidn2-dev libjsoncpp-dev openssl python3-dev swig util-linux
+      - name: prepare isolated network tests
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          test -d /sys/module/dummy || sudo modprobe dummy
+          test -d /sys/module/sch_netem || sudo modprobe sch_netem
+      - name: allow debugger to attach to test peers
+        run: sudo sysctl -w kernel.yama.ptrace_scope=0
+      - name: check SCTP support
+        if: ${{ matrix.sctp == 'ON' }}
+        run: |
+          python3 -c 'import socket; socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.getprotobyname("sctp")).close()'
+      - name: configure SCTP authentication
+        if: ${{ matrix.dtls == 'ON' && matrix.sctp == 'ON' }}
+        run: |
+          sudo sysctl -w net.sctp.auth_enable=${{ matrix.auth }}
+          python3 -c 'import socket, struct; s = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_SCTP); assert struct.unpack("=iI", s.getsockopt(socket.IPPROTO_SCTP, 129, 8))[1] == ${{ matrix.auth }}, "Unexpected SCTP-AUTH capability"; s.close()'
+      - name: build SCTP-enabled OpenSSL for interoperability tests
+        if: ${{ matrix.dtls == 'ON' && matrix.sctp == 'ON' && matrix.tls == 'ON' && matrix.auth == '1' }}
+        run: |
+          mkdir -p test.openssl
+          cd test.openssl
+          curl -fsSLo openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.0.18/openssl-3.0.18.tar.gz
+          echo 'd80c34f5cf902dccf1f1b5df5ebb86d0392e37049e5d73df1b3abae72e4ffe8b  openssl.tar.gz' | sha256sum -c
+          tar xf openssl.tar.gz
+          cd openssl-3.0.18
+          ./Configure enable-sctp no-shared
+          make -j2 build_sw > ../build.log 2>&1 || { cat ../build.log; exit 1; }
+          echo "FD_DTLS_SCTP_OPENSSL=$PWD/apps/openssl" >> "$GITHUB_ENV"
+      - name: configure
+        run: |
+          cmake -S . -B test.build \
+            -DBUILD_MULTI_PEER_TESTS=ON \
+            -DBUILD_TEST_APP=ON \
+            -DBUILD_TEST_NETEMUL=ON \
+            -DBUILD_DBG_MSG_DUMPS=ON \
+            -DBUILD_DBG_INTERACTIVE=ON \
+            -DBUILD_DBG_DICT_DUMP_JSON=ON \
+            -DBUILD_RT_EREG=ON \
+            -DBUILD_APP_REDIRECT=ON \
+            -DPython3_EXECUTABLE=/usr/bin/python3 \
+            -DMULTI_PEER_USE_TLS=${{ matrix.tls }} \
+            -DMULTI_PEER_USE_SCTP=${{ matrix.sctp }} \
+            -DENABLE_DTLS_SCTP=${{ matrix.dtls }}
+      - name: build
+        run: cmake --build test.build --parallel 2
+      - name: test
+        env:
+          FD_MULTI_PEER_DIAGNOSTICS: ${{ github.workspace }}/test.build/peer-diagnostics
+        run: ctest --test-dir test.build -L multi-peer --no-tests=error --output-on-failure --output-junit "${{ github.workspace }}/test.build/multi-peer-results.xml"
+      - name: test peer configuration
+        run: test.build/tests/testpeers
+      - name: test DTLS connections
+        if: ${{ matrix.dtls == 'ON' && matrix.sctp == 'ON' }}
+        run: ctest --test-dir test.build -R '^testcnx(_dtls)?$' --no-tests=error --output-on-failure --output-junit "${{ github.workspace }}/test.build/connection-results.xml"
+      - name: verify shutdown and SCTP-AUTH test results
+        env:
+          SCTP_AUTH: ${{ matrix.auth }}
+          MULTI_PEER_TLS: ${{ matrix.tls }}
+          MULTI_PEER_SCTP: ${{ matrix.sctp }}
+          ENABLE_DTLS: ${{ matrix.dtls }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+
+          def check(path, expected):
+              cases = {case.get("name"): case for case in ET.parse(path).iter("testcase")}
+              for name, skipped in expected.items():
+                  case = cases.get(name)
+                  if case is None or (case.find("skipped") is not None) != skipped:
+                      raise SystemExit("Unexpected result for %s in %s" % (name, path))
+                  if case.find("failure") is not None or case.find("error") is not None:
+                      raise SystemExit("%s failed in %s" % (name, path))
+
+          tls = os.environ["MULTI_PEER_TLS"] == "ON"
+          sctp = os.environ["MULTI_PEER_SCTP"] == "ON"
+          dtls = os.environ["ENABLE_DTLS"] == "ON"
+          no_auth = os.environ["SCTP_AUTH"] == "0"
+          multi_peer = {"test_sctp_security_config": False, "test_multi_peer_harness": False,
+                        "test_shutdown_async": tls and sctp and dtls and no_auth}
+          if not sctp:
+              for mode in ("client", "simultaneous", "deadline"):
+                  multi_peer["test_tcp_shutdown_pending_" + mode] = False
+          if dtls and sctp:
+              check("test.build/connection-results.xml", {"testcnx": False, "testcnx_dtls": no_auth})
+          if dtls and sctp and tls:
+              multi_peer.update({"test_two_peer_no_tls_with_legacy_selection": False,
+                                 "test_sctp_auth_tls": no_auth, "test_multi_peer_mixed_sctp": no_auth,
+                                 "test_sctp_outgoing_fallback": False,
+                                 "test_sctp_outgoing_strict_dtls": no_auth,
+                                 "test_sctp_outgoing_strict_local_auth": not no_auth,
+                                 "test_sctp_outgoing_no_data_auth": no_auth,
+                                 "test_sctp_outgoing_handshake_failure": no_auth,
+                                 "test_sctp_dtls_wrong_ppid": no_auth,
+                                 "test_sctp_openssl_client": no_auth,
+                                 "test_sctp_openssl_server": no_auth,
+                                 "test_sctp_netem": no_auth})
+              for mode in ("client", "simultaneous", "deadline"):
+                  multi_peer["test_sctp_shutdown_pending_" + mode] = no_auth
+              for mode in ("handshake_client", "handshake_server", "handshake_timeout",
+                           "shutdown", "shutdown_timeout"):
+                  multi_peer["test_sctp_ack_" + mode] = no_auth
+          if not tls:
+              multi_peer["test_two_peer_test_app"] = False
+          check("test.build/multi-peer-results.xml", multi_peer)
+          PY
+      - name: upload peer shutdown diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: peer-diagnostics-tls-${{ matrix.tls }}-sctp-${{ matrix.sctp }}-dtls-${{ matrix.dtls }}-auth-${{ matrix.auth }}
+          path: test.build/peer-diagnostics/
+          if-no-files-found: ignore
+
+  address-sanitizer:
+    runs-on: ubuntu-24.04
+    env:
+      # Each extension intentionally exports the same fd_ext_depends symbol.
+      ASAN_OPTIONS: detect_leaks=1:detect_odr_violation=0
+    steps:
+      - uses: actions/checkout@v6
+      - name: install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison flex iproute2 kmod libgnutls28-dev libgcrypt-dev libidn2-dev libjsoncpp-dev util-linux
+      - name: prepare isolated network tests
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          test -d /sys/module/dummy || sudo modprobe dummy
+          test -d /sys/module/sch_netem || sudo modprobe sch_netem
+      - name: configure
+        run: |
+          cmake -S . -B test.asan \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_C_FLAGS="-fsanitize=address -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer" \
+            -DDISABLE_SCTP=ON \
+            -DBUILD_MULTI_PEER_TESTS=ON \
+            -DBUILD_TEST_APP=ON \
+            -DBUILD_TEST_NETEMUL=ON \
+            -DBUILD_DBG_MSG_DUMPS=ON \
+            -DBUILD_DBG_DICT_DUMP_JSON=ON \
+            -DBUILD_RT_EREG=ON \
+            -DBUILD_APP_REDIRECT=ON
+      - name: build
+        run: cmake --build test.asan --parallel 2
+      - name: test
+        run: ctest --test-dir test.asan --no-tests=error --output-on-failure --output-junit "${{ github.workspace }}/test.asan/results.xml"
+      - name: verify shutdown test results
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          cases = {case.get("name"): case for case in ET.parse("test.asan/results.xml").iter("testcase")}
+          names = ["testfifo", "testcnx", "testshutdown", "test_shutdown_async"]
+          names += ["test_tcp_shutdown_pending_" + mode for mode in ("client", "simultaneous", "deadline")]
+          for name in names:
+              case = cases.get(name)
+              if case is None or any(case.find(tag) is not None for tag in ("skipped", "failure", "error")):
+                  raise SystemExit("Missing, skipped, or failed shutdown test: " + name)
+          PY

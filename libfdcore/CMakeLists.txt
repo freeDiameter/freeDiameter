@@ -16,6 +16,9 @@ SET(FDCORE_SRC
 	cnxctx.h
 	config.c
 	core.c
+	discovery.c
+	discovery_dns.c
+	discovery_config.c
 	cnxctx.c
 	endpoints.c
 	events.c
@@ -43,6 +46,10 @@ SET(FDCORE_SRC
 IF(NOT DISABLE_SCTP)
 	SET(FDCORE_SRC ${FDCORE_SRC} sctp.c sctp3436.c)
 ENDIF(NOT DISABLE_SCTP)
+
+IF(ENABLE_DTLS_SCTP)
+	SET(FDCORE_SRC ${FDCORE_SRC} sctp_dtls.c)
+ENDIF()
 
 SET(FDCORE_GEN_SRC
 		lex.fdd.c
@@ -73,6 +80,13 @@ SET_TARGET_PROPERTIES(libfdcore PROPERTIES
 # The library itself needs other libraries 
 LINK_DIRECTORIES(${CURRENT_BINARY_DIR}/../libfdproto)
 TARGET_LINK_LIBRARIES(libfdcore libfdproto ${LFDCORE_LIBS})
+FIND_LIBRARY(DISCOVERY_RESOLV_LIBRARY NAMES resolv)
+IF(DISCOVERY_RESOLV_LIBRARY)
+	TARGET_LINK_LIBRARIES(libfdcore ${DISCOVERY_RESOLV_LIBRARY})
+ENDIF()
+IF(APPLE)
+	SET_TARGET_PROPERTIES(libfdcore PROPERTIES INSTALL_RPATH "@loader_path")
+ENDIF()
 
 
 ####

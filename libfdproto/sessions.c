@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2024, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -137,14 +137,14 @@ static pthread_t	exp_thr = (pthread_t)NULL; 	/* The expiry thread that handles c
 /********************************************************************************************************/
 
 /* Initialize a session object. It is not linked now. sid must be already malloc'ed. The hash has already been computed. */
-static struct session * new_session(os0_t sid, size_t sidlen, uint32_t hash)
+static int new_session(os0_t sid, size_t sidlen, uint32_t hash, struct session **session)
 {
 	struct session * sess;
 
 	TRACE_ENTRY("%p %zd", sid, sidlen);
-	CHECK_PARAMS_DO( sid && sidlen, return NULL );
+	CHECK_PARAMS( sid && sidlen && session );
 
-	CHECK_MALLOC_DO( sess = malloc(sizeof(struct session)), return NULL );
+	CHECK_MALLOC( sess = malloc(sizeof(struct session)) );
 	memset(sess, 0, sizeof(struct session));
 
 	sess->eyec = SI_EYEC;
@@ -154,14 +154,15 @@ static struct session * new_session(os0_t sid, size_t sidlen, uint32_t hash)
 	sess->hash = hash;
 	fd_list_init(&sess->chain_h, sess);
 
-	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &sess->timeout), return NULL );
+	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &sess->timeout), { free(sess); return __ret__; } );
 	sess->timeout.tv_sec += SESS_DEFAULT_LIFETIME;
 	fd_list_init(&sess->expire, sess);
 
-	CHECK_POSIX_DO( pthread_mutex_init(&sess->stlock, NULL), return NULL );
+	CHECK_POSIX_DO( pthread_mutex_init(&sess->stlock, NULL), { free(sess); return __ret__; } );
 	fd_list_init(&sess->states, sess);
 
-	return sess;
+	*session = sess;
+	return 0;
 }
 
 /* destroy the session object. It should really be already unlinked... */
@@ -289,6 +290,7 @@ static void * exp_fct(void * arg)
 		struct session * first;
 		os0_t sid;
 		size_t sidlen;
+		int ret;
 
 		CHECK_POSIX_DO( pthread_mutex_lock(&exp_lock),  break );
 		pthread_cleanup_push( fd_cleanup_mutex, &exp_lock );
@@ -342,8 +344,10 @@ again:
 		pthread_cleanup_pop( 0 );
 		CHECK_POSIX_DO( pthread_mutex_unlock(&exp_lock),  break );
 
-		CHECK_FCT_DO( del_session_states(NULL, sid, sidlen), break );
+		ret = del_session_states(NULL, sid, sidlen);
 		free(sid);
+		if (ret && ret != EALREADY)
+			break;
 
 	} while (1);
 
@@ -360,11 +364,13 @@ again:
 int fd_sess_init(void)
 {
 	int i;
+	struct timespec now;
 
 	TRACE_ENTRY( "" );
 
 	/* Initialize the global counters */
-	sid_h = (uint32_t) time(NULL);
+	CHECK_SYS( clock_gettime(CLOCK_REALTIME, &now) );
+	sid_h = (uint32_t)now.tv_sec;
 	sid_l = 0;
 
 	/* Initialize the hash table */
@@ -578,33 +584,37 @@ int fd_sess_new ( struct session ** session, DiamId_t diamid, size_t diamidlen, 
 
 	/* If the session did not exist, we can create it & link it in global tables */
 	if (!found) {
-		CHECK_MALLOC_DO(sess = new_session(sid, sidlen, hash),
-			{
-				ret = ENOMEM;
-				free(sid);
-				goto out;
-			} );
+		CHECK_FCT_DO( new_session(sid, sidlen, hash, &sess), {
+			ret = __ret__;
+			free(sid);
+			goto out;
+		} );
 
 		fd_list_insert_before(li, &sess->chain_h); /* hash table */
 		sess->msg_cnt++;
 	} else {
 		free(sid);
 		sess = *session; /* do it here otherwise the path EALREADY (goto out) doesn't have the right pointer */
-		CHECK_POSIX( pthread_mutex_lock(&sess->stlock) );
-		sess->msg_cnt++;
-		CHECK_POSIX( pthread_mutex_unlock(&sess->stlock) );
 
 		/* it was found: was it previously destroyed? */
 		if (sess->is_destroyed == 0) {
+			CHECK_POSIX( pthread_mutex_lock(&sess->stlock) );
+			sess->msg_cnt++;
+			CHECK_POSIX( pthread_mutex_unlock(&sess->stlock) );
 			ret = EALREADY;
 			goto out; /* <-- from here */
 		} else {
+			struct timespec timeout;
+
 			/* the session was marked destroyed, let's re-activate it. */
+			CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &timeout), { ret = __ret__; goto out; } );
+			timeout.tv_sec += SESS_DEFAULT_LIFETIME;
+			sess->timeout = timeout;
 			sess->is_destroyed = 0;
 
-			/* update the expiry time */
-			CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &sess->timeout), { ASSERT(0); } );
-			sess->timeout.tv_sec += SESS_DEFAULT_LIFETIME;
+			CHECK_POSIX( pthread_mutex_lock(&sess->stlock) );
+			sess->msg_cnt++;
+			CHECK_POSIX( pthread_mutex_unlock(&sess->stlock) );
 		}
 	}
 
@@ -908,6 +918,7 @@ int fd_sess_reclaim_msg ( struct session ** session )
 {
 	int reclaim;
 	uint32_t hash;
+	int ret = 0;
 
 	TRACE_ENTRY("%p", session);
 	CHECK_PARAMS( session && VALIDATE_SI(*session) );
@@ -918,14 +929,17 @@ int fd_sess_reclaim_msg ( struct session ** session )
 	pthread_cleanup_push( fd_cleanup_mutex, H_LOCK(hash) );
 
 	/* Update the msg refcount */
-	CHECK_POSIX( pthread_mutex_lock(&(*session)->stlock) );
+	CHECK_POSIX_DO( pthread_mutex_lock(&(*session)->stlock), { ret = __ret__; goto unlock_hash; } );
 	reclaim = (*session)->msg_cnt;
 	(*session)->msg_cnt = reclaim - 1;
-	CHECK_POSIX( pthread_mutex_unlock(&(*session)->stlock) );
+	CHECK_POSIX_DO( pthread_mutex_unlock(&(*session)->stlock), { ret = __ret__; goto unlock_hash; } );
 
 	/* Ok, now unlock the hash line */
+unlock_hash:
 	pthread_cleanup_pop( 0 );
-	CHECK_POSIX( pthread_mutex_unlock( H_LOCK(hash) ) );
+	CHECK_POSIX_DO( pthread_mutex_unlock( H_LOCK(hash) ), { if (!ret) ret = __ret__; } );
+	if (ret)
+		return ret;
 
 	/* and reclaim if no message references the session anymore */
 	if (reclaim == 1) {
@@ -941,6 +955,7 @@ int fd_sess_reclaim_msg ( struct session ** session )
 /* Dump functions */
 DECLARE_FD_DUMP_PROTOTYPE(fd_sess_dump, struct session * session, int with_states)
 {
+	int dump_error = 0;
 	FD_DUMP_HANDLE_OFFSET();
 
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "{session}(@%p): ", session), return NULL);
@@ -964,17 +979,19 @@ DECLARE_FD_DUMP_PROTOTYPE(fd_sess_dump, struct session * session, int with_state
 
 			for (li = session->states.next; li != &session->states; li = li->next) {
 				struct state * st = (struct state *)(li->o);
-				CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "\n  {state i:%d}(@%p): ", st->hdl->id, st), return NULL);
+				CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "\n  {state i:%d}(@%p): ", st->hdl->id, st), { dump_error = 1; break; });
 				if (st->hdl->state_dump) {
 					CHECK_MALLOC_DO( (*st->hdl->state_dump)( FD_DUMP_STD_PARAMS, st->state),
 							fd_dump_extend( FD_DUMP_STD_PARAMS, "[dumper error]"));
 				} else {
-					CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "<%p>", st->state), return NULL);
+					CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "<%p>", st->state), { dump_error = 1; break; });
 				}
 			}
 
 			pthread_cleanup_pop(0);
 			CHECK_POSIX_DO( pthread_mutex_unlock(&session->stlock), /* ignore */ );
+			if (dump_error)
+				return NULL;
 		}
 	}
 

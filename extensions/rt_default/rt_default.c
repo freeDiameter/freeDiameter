@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2020, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -46,6 +46,8 @@
 #include <pthread.h>
 
 static pthread_rwlock_t rtd_lock;
+static int rtd_lock_initialized;
+static int rtd_rules_initialized;
 
 static char *rtd_config_file;
 
@@ -108,10 +110,13 @@ static void sig_hdlr(void)
 /* entry point */
 static int rtd_entry(char * conffile)
 {
+	int ret;
+
 	TRACE_ENTRY("%p", conffile);
 
 	rtd_config_file = conffile;
-	pthread_rwlock_init(&rtd_lock, NULL);
+	CHECK_POSIX( pthread_rwlock_init(&rtd_lock, NULL) );
+	rtd_lock_initialized = 1;
 
 	if (pthread_rwlock_wrlock(&rtd_lock) != 0) {
 		fd_log_notice("%s: write-lock failed, aborting", MODULE_NAME);
@@ -119,15 +124,18 @@ static int rtd_entry(char * conffile)
 	}
 
 	/* Initialize the repo */
-	CHECK_FCT( rtd_init() );
-	
-	/* Parse the configuration file */
-	CHECK_FCT( rtd_conf_handle(conffile) );
+	rtd_rules_initialized = 1;
+	ret = rtd_init();
+	if (!ret)
+		/* Parse the configuration file */
+		ret = rtd_conf_handle(conffile);
 
 	if (pthread_rwlock_unlock(&rtd_lock) != 0) {
 		fd_log_notice("%s: write-unlock failed, aborting", MODULE_NAME);
 		return EDEADLK;
 	}
+	if (ret)
+		return ret;
 
 	/* Register reload callback */
 	CHECK_FCT(fd_event_trig_regcb(SIGUSR1, MODULE_NAME, sig_hdlr));
@@ -150,12 +158,15 @@ void fd_ext_fini(void)
 	TRACE_ENTRY();
 	
 	/* Unregister the cb */
-	CHECK_FCT_DO( fd_rt_out_unregister ( rtd_hdl, NULL ), /* continue */ );
+	if (rtd_hdl)
+		CHECK_FCT_DO( fd_rt_out_unregister ( rtd_hdl, NULL ), /* continue */ );
 	
 	/* Destroy the data */
-	rtd_fini();
+	if (rtd_rules_initialized)
+		rtd_fini();
 
-	pthread_rwlock_destroy(&rtd_lock);
+	if (rtd_lock_initialized)
+		pthread_rwlock_destroy(&rtd_lock);
 
 	/* Done */
 	return ;

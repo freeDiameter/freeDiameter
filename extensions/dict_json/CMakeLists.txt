@@ -39,6 +39,15 @@ ADD_CUSTOM_COMMAND(
 	DEPENDS dict_json_dict_schema.json
 )
 
+IF(BUILD_TESTING)
+	ADD_EXECUTABLE(test_dict_json ../../tests/test_dict_json.cc
+		${CMAKE_CURRENT_BINARY_DIR}/dict_json_dict_schema.cc)
+	TARGET_LINK_LIBRARIES(test_dict_json libfdproto libfdcore
+		${JSONCPP_LIBRARIES} ${JSON_SCHEMA_STATIC_LIBRARIES})
+	ADD_TEST(NAME test_dict_json COMMAND test_dict_json)
+	SET_TESTS_PROPERTIES(test_dict_json PROPERTIES TIMEOUT 10)
+ENDIF()
+
 ####
 ## INSTALL section ##
 

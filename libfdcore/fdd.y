@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -43,16 +43,20 @@
 
 /* For development only : */
 %debug 
-%error-verbose
+%define parse.error verbose
 
 %parse-param {struct fd_config * conf}
+%initial-action { got_peer_dtls = 0; }
 
 /* Keep track of location */
 %locations 
-%pure-parser
+%define api.pure
 
 %{
 #include "fdcore-internal.h"
+#include "discovery_config.h"
+#include <freeDiameter/discovery.h>
+#include <limits.h>
 #include "fdd.tab.h"	/* bug : bison does not define the YYLTYPE before including this block, so... */
 
 /* The Lex parser prototype */
@@ -74,8 +78,21 @@ int got_peer_noip = 0;
 int got_peer_noipv6 = 0;
 int got_peer_notcp = 0;
 int got_peer_nosctp = 0;
+static int peer_sctpsec;
+static int got_peer_dtls;
 
 struct peer_info fddpi;
+
+static void cleanup_peer_options(void)
+{
+	free(fddpi.config.pic_realm);
+	free(fddpi.config.pic_priority);
+	while (!FD_IS_LIST_EMPTY(&fddpi.pi_endpoints)) {
+		struct fd_list *li = fddpi.pi_endpoints.next;
+		fd_list_unlink(li);
+		free(li);
+	}
+}
 
 %}
 
@@ -92,12 +109,15 @@ struct peer_info fddpi;
 %token <integer> INTEGER
 
 %type <string> 	extconf
+%type <string> 	peerid
+%destructor { free($$); } peerid
 
 %token		IDENTITY
 %token		REALM
 %token		PORT
 %token		SECPORT
 %token		SEC3436
+%token		SECDTLS
 %token		NOIP
 %token		NOIP6
 %token		NOTCP
@@ -113,6 +133,7 @@ struct peer_info fddpi;
 %token		QOUTLIMIT
 %token		QLOCALLIMIT
 %token		LISTENON
+%token		PRIVATELISTENON
 %token		THRPERSRV
 %token		PROCESSINGPEERSPATTERN
 %token		PROCESSINGPEERSMINIMUM
@@ -121,7 +142,11 @@ struct peer_info fddpi;
 %token		NORELAY
 %token		LOADEXT
 %token		CONNPEER
+%token		DISCOVERPEER
+%token		DISC_APPLICATION
+%token		DISC_AUTHORIZED
 %token		CONNTO
+%token		BINDADDRESS
 %token		TLS_CRED
 %token		TLS_CA
 %token		TLS_CRL
@@ -144,9 +169,9 @@ conffile:		/* Empty is OK -- for simplicity here, we reject in daemon later */
 			| conffile twtimer
 			| conffile port
 			| conffile secport
-			| conffile sec3436
 			| conffile sctpstreams
 			| conffile listenon
+			| conffile privatelistenon
 			| conffile thrpersrv
 			| conffile processingpeerspattern
 			| conffile processingpeersminimum
@@ -165,6 +190,7 @@ conffile:		/* Empty is OK -- for simplicity here, we reject in daemon later */
 			| conffile oldtls
 			| conffile loadext
 			| conffile connpeer
+			| conffile discoverpeer
 			| conffile tls_cred
 			| conffile tls_ca
 			| conffile tls_crl
@@ -174,7 +200,7 @@ conffile:		/* Empty is OK -- for simplicity here, we reject in daemon later */
 			| conffile errors
 			{
 				yyerror(&yylloc, conf, "An error occurred while parsing the configuration file");
-				return EINVAL;
+				YYABORT;
 			}
 			;
 
@@ -197,7 +223,7 @@ realm:			REALM '=' QSTRING ';'
 
 tctimer:		TCTIMER '=' INTEGER ';'
 			{
-				CHECK_PARAMS_DO( ($3 > 0),
+				CHECK_PARAMS_DO( ($3 > 0 && $3 <= INT_MAX / 200),
 					{ yyerror (&yylloc, conf, "Invalid value"); YYERROR; } );
 				conf->cnf_timer_tc = (unsigned int)$3;
 			}
@@ -205,7 +231,7 @@ tctimer:		TCTIMER '=' INTEGER ';'
 
 twtimer:		TWTIMER '=' INTEGER ';'
 			{
-				CHECK_PARAMS_DO( ($3 > 5),
+				CHECK_PARAMS_DO( ($3 > 5 && $3 <= INT_MAX / 2),
 					{ yyerror (&yylloc, conf, "Invalid value"); YYERROR; } );
 				conf->cnf_timer_tw = (unsigned int)$3;
 			}
@@ -227,14 +253,6 @@ secport:		SECPORT '=' INTEGER ';'
 			}
 			;
 
-sec3436:		SEC3436 '=' INTEGER ';'
-			{
-				CHECK_PARAMS_DO( ($3 >= 0) && ($3 < 1<<16),
-					{ yyerror (&yylloc, conf, "Invalid value"); YYERROR; } );
-				conf->cnf_port_3436 = (uint16_t)$3;
-			}
-			;
-
 sctpstreams:		SCTPSTREAMS '=' INTEGER ';'
 			{
 				CHECK_PARAMS_DO( ($3 > 0) && ($3 < 1<<16),
@@ -251,8 +269,41 @@ listenon:		LISTENON '=' QSTRING ';'
 				memset(&hints, 0, sizeof(hints));
 				hints.ai_flags = AI_PASSIVE | AI_NUMERICHOST;
 				ret = getaddrinfo($3, NULL, &hints, &ai);
-				if (ret) { yyerror (&yylloc, conf, gai_strerror(ret)); YYERROR; }
-				CHECK_FCT_DO( fd_ep_add_merge( &conf->cnf_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF ), YYERROR );
+				if (ret) { free($3); yyerror (&yylloc, conf, gai_strerror(ret)); YYERROR; }
+				CHECK_FCT_DO( fd_ep_add_merge( &conf->cnf_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF ),
+					{ free($3); freeaddrinfo(ai); YYERROR; } );
+				freeaddrinfo(ai);
+				free($3);
+			}
+			;
+
+privatelistenon:	PRIVATELISTENON '=' QSTRING ';'
+			{
+				struct addrinfo hints, *ai;
+				int ret;
+
+				memset(&hints, 0, sizeof(hints));
+				hints.ai_flags = AI_PASSIVE | AI_NUMERICHOST;
+				ret = getaddrinfo($3, NULL, &hints, &ai);
+				if (ret) {
+					free($3);
+					yyerror (&yylloc, conf, gai_strerror(ret));
+					YYERROR;
+				}
+				if ((ai->ai_family == AF_INET &&
+				     (IN_IS_ADDR_UNSPECIFIED(&((sSA4 *)ai->ai_addr)->sin_addr) ||
+				      IN_MULTICAST(ntohl(((sSA4 *)ai->ai_addr)->sin_addr.s_addr)) ||
+				      ((sSA4 *)ai->ai_addr)->sin_addr.s_addr == htonl(INADDR_BROADCAST))) ||
+				    (ai->ai_family == AF_INET6 &&
+				     (IN6_IS_ADDR_UNSPECIFIED(&((sSA6 *)ai->ai_addr)->sin6_addr) ||
+				      IN6_IS_ADDR_MULTICAST(&((sSA6 *)ai->ai_addr)->sin6_addr)))) {
+					free($3);
+					freeaddrinfo(ai);
+					yyerror (&yylloc, conf, "PrivateListenOn requires a unicast address.");
+					YYERROR;
+				}
+				CHECK_FCT_DO( fd_ep_add_merge( &conf->cnf_private_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF | EP_ACCEPTALL ),
+					{ free($3); freeaddrinfo(ai); YYERROR; } );
 				freeaddrinfo(ai);
 				free($3);
 			}
@@ -282,7 +333,7 @@ processingpeerspattern:		PROCESSINGPEERSPATTERN '=' QSTRING ';'
 						bl = regerror(err, &conf->cnf_processing_peers_pattern_regex, NULL, 0);
 
 						/* Alloc the buffer for error message */
-						CHECK_MALLOC( buf = malloc(bl) );
+						CHECK_MALLOC_DO( buf = malloc(bl), { free(pattern); YYNOMEM; } );
 
 						/* Get the error message content */
 						regerror(err, &conf->cnf_processing_peers_pattern_regex, buf, bl);
@@ -290,10 +341,12 @@ processingpeerspattern:		PROCESSINGPEERSPATTERN '=' QSTRING ';'
 
 						/* Free the buffer, return the error */
 						free(buf);
+						free(pattern);
 
 						yyerror (&yylloc, conf, "Invalid regular expression in ProcessingPeersPattern");
 						YYERROR;
 					} );
+				free(pattern);
 			}
 			;
 
@@ -421,6 +474,10 @@ prefertcp:		PREFERTCP ';'
 
 oldtls:			OLDTLS ';'
 			{
+				if (got_peer_dtls) {
+					yyerror (&yylloc, conf, "TLS_old_method conflicts with a ConnectPeer directive SctpSecDTLS.");
+					YYERROR;
+				}
 				conf->cnf_flags.tls_alg = 1;
 			}
 			;
@@ -437,7 +494,7 @@ loadext:		LOADEXT '=' QSTRING extconf ';'
 				if ((fd == NULL) && (*fname != '/')) {
 					char * bkp = fname;
 					CHECK_MALLOC_DO( fname = malloc( strlen(bkp) + strlen(DEFAULT_EXTENSIONS_PATH) + 2 ),
-						{ yyerror (&yylloc, conf, "Not enough memory"); YYERROR; } );
+						{ free(bkp); free($4); yyerror (&yylloc, conf, "Not enough memory"); YYERROR; } );
 					sprintf(fname, DEFAULT_EXTENSIONS_PATH "/%s", bkp);
 					fd = fopen(fname, "r");
 					if (fd == NULL) {
@@ -459,7 +516,7 @@ loadext:		LOADEXT '=' QSTRING extconf ';'
 					if ((fd == NULL) && (*cfname != '/')) {
 						char * test;
 						CHECK_MALLOC_DO( test = malloc( strlen(cfname) + strlen(DEFAULT_CONF_PATH) + 2 ),
-							{ yyerror (&yylloc, conf, "Not enough memory"); YYERROR; } );
+							{ free(fname); free(cfname); yyerror (&yylloc, conf, "Not enough memory"); YYERROR; } );
 						sprintf(test, DEFAULT_CONF_PATH "/%s", cfname);
 						fd = fopen(test, "r");
 						if (fd) {
@@ -475,7 +532,7 @@ loadext:		LOADEXT '=' QSTRING extconf ';'
 				}
 				
 				CHECK_FCT_DO( fd_ext_add( fname, cfname ),
-					{ yyerror (&yylloc, conf, "Error adding extension"); YYERROR; } );
+					{ free(fname); free(cfname); yyerror (&yylloc, conf, "Error adding extension"); YYERROR; } );
 			}
 			;
 			
@@ -488,17 +545,148 @@ extconf:		/* empty */
 				$$ = $2;
 			}
 			;
+
+discoverpeer:		DISCOVERPEER '=' QSTRING
+			{
+				int ret = fd_disc_conf_begin($3);
+				free($3);
+				if (ret) {
+					yyerror(&yylloc, conf, "Invalid discovery realm");
+					YYERROR;
+				}
+			}
+			'{' discoveryparams '}' ';'
+			{
+				int ret = fd_disc_conf_end();
+				if (ret) {
+					yyerror(&yylloc, conf, "Discovery requires an application and authorized peers, without duplicate realm/application entries");
+					YYERROR;
+				}
+			}
+			;
+
+discoveryparams:	/* empty */
+			| discoveryparams DISC_APPLICATION '=' QSTRING ';'
+			{
+				int ret = fd_disc_conf_application($4);
+				free($4);
+				if (ret) {
+					yyerror(&yylloc, conf, "Invalid or duplicate discovery application");
+					YYERROR;
+				}
+			}
+			| discoveryparams DISC_AUTHORIZED '=' QSTRING ';'
+			{
+				int ret = fd_disc_conf_peer($4);
+				free($4);
+				if (ret) {
+					yyerror(&yylloc, conf, "Invalid or duplicate authorized peer");
+					YYERROR;
+				}
+			}
+			| discoveryparams NOIP ';'
+			{
+				if (conf->cnf_flags.no_ip6 || fd_disc_conf_family(FD_DISCOVERY_IPV6)) {
+					yyerror(&yylloc, conf, "No_IP conflicts with No_IPv6");
+					YYERROR;
+				}
+				got_peer_noip++;
+			}
+			| discoveryparams NOIP6 ';'
+			{
+				if (conf->cnf_flags.no_ip4 || fd_disc_conf_family(FD_DISCOVERY_IPV4)) {
+					yyerror(&yylloc, conf, "No_IPv6 conflicts with No_IP");
+					YYERROR;
+				}
+				got_peer_noipv6++;
+			}
+			| discoveryparams NOSCTP ';'
+			{
+				if (conf->cnf_flags.no_tcp || fd_disc_conf_transport(FD_DISCOVERY_TLS_TCP)) {
+					yyerror(&yylloc, conf, "No_SCTP conflicts with No_TCP");
+					YYERROR;
+				}
+				got_peer_nosctp++;
+			}
+			| discoveryparams NOTCP ';'
+			{
+#if !defined(ENABLE_DTLS_SCTP) || defined(DISABLE_SCTP)
+				yyerror(&yylloc, conf, "Discovery No_TCP requires ENABLE_DTLS_SCTP");
+				YYERROR;
+#endif
+				if (conf->cnf_flags.no_sctp || fd_disc_conf_transport(FD_DISCOVERY_DTLS_SCTP)) {
+					yyerror(&yylloc, conf, "No_TCP conflicts with No_SCTP");
+					YYERROR;
+				}
+				got_peer_notcp++;
+			}
+			| discoveryparams PREFERTCP ';'
+			{
+				/* DNS discovery already prefers TLS/TCP. */
+			}
+			| discoveryparams TCTIMER '=' INTEGER ';'
+			{
+				if (fd_disc_conf_timer(1, $4)) {
+					yyerror(&yylloc, conf, "Invalid discovery TcTimer");
+					YYERROR;
+				}
+			}
+			| discoveryparams TWTIMER '=' INTEGER ';'
+			{
+				if (fd_disc_conf_timer(0, $4)) {
+					yyerror(&yylloc, conf, "Invalid discovery TwTimer");
+					YYERROR;
+				}
+			}
+			| discoveryparams TLS_PRIO '=' QSTRING ';'
+			{
+				int ret = fd_disc_conf_priority($4);
+				free($4);
+				if (ret) {
+					yyerror(&yylloc, conf, "Invalid or duplicate discovery TLS_Prio");
+					YYERROR;
+				}
+			}
+			| discoveryparams REALM '=' QSTRING ';'
+			{
+				int ret = fd_disc_conf_peer_realm($4);
+				free($4);
+				if (ret) {
+					yyerror(&yylloc, conf, "Invalid or duplicate discovery peer Realm");
+					YYERROR;
+				}
+			}
+			;
 			
 connpeer:		{
 				memset(&fddpi, 0, sizeof(fddpi));
+				peer_sctpsec = -1;
 				fddpi.config.pic_flags.persist = PI_PRST_ALWAYS;
 				fd_list_init( &fddpi.pi_endpoints, NULL );
 			}
-			CONNPEER '=' QSTRING peerinfo ';'
+			CONNPEER '=' peerid peerinfo ';'
 			{
+				int bind_family = fddpi.config.pic_bind_address.ss_family;
+				if (fddpi.config.pic_bind_addr_set &&
+				    ((fddpi.config.pic_flags.pro3 == PI_P3_IP && bind_family != AF_INET) ||
+				     (fddpi.config.pic_flags.pro3 == PI_P3_IPv6 && bind_family != AF_INET6))) {
+					yyerror (&yylloc, conf, "BindAddress conflicts with the ConnectPeer address family.");
+					free($4);
+					cleanup_peer_options();
+					YYERROR;
+				}
+				if ((peer_sctpsec == PI_SCTPSEC_DTLS) &&
+				    ((fddpi.config.pic_flags.sec != PI_SEC_DEFAULT) || conf->cnf_flags.tls_alg)) {
+					yyerror (&yylloc, conf, "SctpSecDTLS requires immediate security, not No_TLS or TLS_old_method.");
+					free($4);
+					cleanup_peer_options();
+					YYERROR;
+				}
 				fddpi.pi_diamid = $4;
 				CHECK_FCT_DO( fd_peer_add ( &fddpi, conf->cnf_file, NULL, NULL ),
 					{ yyerror (&yylloc, conf, "Error adding ConnectPeer information"); YYERROR; } );
+				if (peer_sctpsec == PI_SCTPSEC_DTLS)
+					got_peer_dtls++;
 					
 				/* Now destroy any content in the structure */
 				free(fddpi.pi_diamid);
@@ -511,7 +699,10 @@ connpeer:		{
 				}
 			}
 			;
-			
+
+peerid:			QSTRING { $$ = $1; }
+			;
+
 peerinfo:		/* empty */
 			| '{' peerparams '}'
 			;
@@ -571,7 +762,29 @@ peerparams:		/* empty */
 			}
 			| peerparams SEC3436 ';'
 			{
-				fddpi.config.pic_flags.sctpsec |= PI_SCTPSEC_3436;
+				if (peer_sctpsec == PI_SCTPSEC_DTLS) {
+					yyerror (&yylloc, conf, "SctpSec3436 conflicts with SctpSecDTLS.");
+					cleanup_peer_options();
+					YYERROR;
+				}
+				peer_sctpsec = PI_SCTPSEC_3436;
+				fddpi.config.pic_flags.sctpsec = PI_SCTPSEC_3436;
+			}
+			| peerparams SECDTLS ';'
+			{
+#ifdef ENABLE_DTLS_SCTP
+				if (peer_sctpsec == PI_SCTPSEC_3436) {
+					yyerror (&yylloc, conf, "SctpSecDTLS conflicts with SctpSec3436.");
+					cleanup_peer_options();
+					YYERROR;
+				}
+				peer_sctpsec = PI_SCTPSEC_DTLS;
+				fddpi.config.pic_flags.sctpsec = PI_SCTPSEC_DTLS;
+#else
+				yyerror (&yylloc, conf, "SctpSecDTLS requires a build with ENABLE_DTLS_SCTP.");
+				cleanup_peer_options();
+				YYERROR;
+#endif
 			}
 			| peerparams REALM '=' QSTRING ';'
 			{
@@ -582,6 +795,48 @@ peerparams:		/* empty */
 				CHECK_PARAMS_DO( ($4 > 0) && ($4 < 1<<16),
 					{ yyerror (&yylloc, conf, "Invalid port value"); YYERROR; } );
 				fddpi.config.pic_port = (uint16_t)$4;
+			}
+			| peerparams BINDADDRESS '=' QSTRING ';'
+			{
+				struct addrinfo hints, *ai;
+				int ret;
+				if (fddpi.config.pic_bind_addr_set) {
+					free($4);
+					yyerror (&yylloc, conf, "BindAddress may only be specified once per ConnectPeer.");
+					YYERROR;
+				}
+				memset(&hints, 0, sizeof(hints));
+				hints.ai_flags = AI_NUMERICHOST;
+				ret = getaddrinfo($4, NULL, &hints, &ai);
+				if (ret) {
+					free($4);
+					yyerror (&yylloc, conf, gai_strerror(ret));
+					YYERROR;
+				}
+				if ((ai->ai_family != AF_INET && ai->ai_family != AF_INET6) ||
+				    ai->ai_addrlen > sizeof(fddpi.config.pic_bind_address)) {
+					free($4);
+					freeaddrinfo(ai);
+					yyerror (&yylloc, conf, "BindAddress must be an IPv4 or IPv6 address.");
+					YYERROR;
+				}
+				if ((ai->ai_family == AF_INET &&
+				     (IN_IS_ADDR_UNSPECIFIED(&((sSA4 *)ai->ai_addr)->sin_addr) ||
+				      IN_MULTICAST(ntohl(((sSA4 *)ai->ai_addr)->sin_addr.s_addr)) ||
+				      ((sSA4 *)ai->ai_addr)->sin_addr.s_addr == htonl(INADDR_BROADCAST))) ||
+				    (ai->ai_family == AF_INET6 &&
+				     (IN6_IS_ADDR_UNSPECIFIED(&((sSA6 *)ai->ai_addr)->sin6_addr) ||
+				      IN6_IS_ADDR_MULTICAST(&((sSA6 *)ai->ai_addr)->sin6_addr)))) {
+					free($4);
+					freeaddrinfo(ai);
+					yyerror (&yylloc, conf, "BindAddress requires a unicast address.");
+					YYERROR;
+				}
+				memset(&fddpi.config.pic_bind_address, 0, sizeof(fddpi.config.pic_bind_address));
+				memcpy(&fddpi.config.pic_bind_address, ai->ai_addr, ai->ai_addrlen);
+				fddpi.config.pic_bind_addr_set = 1;
+				free($4);
+				freeaddrinfo(ai);
 			}
 			| peerparams TCTIMER '=' INTEGER ';'
 			{
@@ -612,7 +867,8 @@ peerparams:		/* empty */
 				}
 				if (ret) { yyerror (&yylloc, conf, gai_strerror(ret)); YYERROR; }
 				
-				CHECK_FCT_DO( fd_ep_add_merge( &fddpi.pi_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF | (disc ?: EP_ACCEPTALL) ), YYERROR );
+				CHECK_FCT_DO( fd_ep_add_merge( &fddpi.pi_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF | (disc ?: EP_ACCEPTALL) ),
+					{ free($4); freeaddrinfo(ai); YYERROR; } );
 				free($4);
 				freeaddrinfo(ai);
 			}
@@ -664,16 +920,25 @@ tls_ca:			TLS_CA '=' QSTRING ';'
 					gnutls_x509_crt_t * calist;
 					unsigned int cacount;
 					gnutls_datum_t cafile;
+					int added;
 					
 					CHECK_FCT_DO( fd_conf_stream_to_gnutls_datum(fd, &cafile), 
-							{ yyerror (&yylloc, conf, "Error reading CA file."); YYERROR; } );
+							{ fclose(fd); yyerror (&yylloc, conf, "Error reading CA file."); YYERROR; } );
 							
 					CHECK_GNUTLS_DO( gnutls_x509_crt_list_import2(&calist, &cacount, &cafile, GNUTLS_X509_FMT_PEM, 0),
-							{ yyerror (&yylloc, conf, "Error importing CA file."); YYERROR; } );
+							{ free(cafile.data); fclose(fd); yyerror (&yylloc, conf, "Error importing CA file."); YYERROR; } );
 					free(cafile.data);
 					
-					CHECK_GNUTLS_DO( gnutls_x509_trust_list_add_cas (fd_g_config->cnf_sec_data.trustlist, calist, cacount, 0),
-							{ yyerror (&yylloc, conf, "Error saving CA in trust list."); YYERROR; } );
+					CHECK_GNUTLS_DO( added = gnutls_x509_trust_list_add_cas (fd_g_config->cnf_sec_data.trustlist, calist, cacount, 0),
+							{ gnutls_free(calist); fclose(fd); free($3); yyerror (&yylloc, conf, "Error saving CA in trust list."); YYERROR; } );
+					gnutls_free(calist);
+					if ((unsigned int)added != cacount) {
+						TRACE_ERROR("Only %d of %u CA certificates were added to the trust list.", added, cacount);
+						fclose(fd);
+						free($3);
+						yyerror (&yylloc, conf, "Incomplete CA trust list.");
+						YYERROR;
+					}
 				}
 				fclose(fd);
 				conf->cnf_sec_data.ca_file = $3;
@@ -701,18 +966,27 @@ tls_crl:		TLS_CRL '=' QSTRING ';'
 					gnutls_x509_crl_t * crllist;
 					unsigned int crlcount;
 					gnutls_datum_t crlfile;
+					int added;
 					
 					CHECK_FCT_DO( fd_conf_stream_to_gnutls_datum(fd, &crlfile), 
-							{ yyerror (&yylloc, conf, "Error reading CRL file."); YYERROR; } );
+							{ fclose(fd); yyerror (&yylloc, conf, "Error reading CRL file."); YYERROR; } );
 							
 					CHECK_GNUTLS_DO( gnutls_x509_crl_list_import2(&crllist, &crlcount, &crlfile, GNUTLS_X509_FMT_PEM, 0),
-							{ yyerror (&yylloc, conf, "Error importing CRL file."); YYERROR; } );
+							{ free(crlfile.data); fclose(fd); yyerror (&yylloc, conf, "Error importing CRL file."); YYERROR; } );
 					free(crlfile.data);
 					
-					CHECK_GNUTLS_DO( gnutls_x509_trust_list_add_crls (fd_g_config->cnf_sec_data.trustlist, crllist, crlcount, 
+					CHECK_GNUTLS_DO( added = gnutls_x509_trust_list_add_crls (fd_g_config->cnf_sec_data.trustlist, crllist, crlcount,
 									GNUTLS_TL_VERIFY_CRL,
 									0),
-							{ yyerror (&yylloc, conf, "Error importing CRL in trust list."); YYERROR; } );
+							{ gnutls_free(crllist); fclose(fd); free($3); yyerror (&yylloc, conf, "Error importing CRL in trust list."); YYERROR; } );
+					gnutls_free(crllist);
+					if ((unsigned int)added != crlcount) {
+						TRACE_ERROR("Only %d of %u CRLs were added to the trust list.", added, crlcount);
+						fclose(fd);
+						free($3);
+						yyerror (&yylloc, conf, "Incomplete CRL trust list.");
+						YYERROR;
+					}
 				}
 				fclose(fd);
 				conf->cnf_sec_data.crl_file = $3;

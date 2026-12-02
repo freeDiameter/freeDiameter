@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2013, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -43,7 +43,7 @@
 
 /* Internal to the library */
 extern const char * type_base_name[];
-void fd_msg_eteid_init(void);
+int fd_msg_eteid_init(void);
 int fd_sess_init(void);
 void fd_sess_fini(void);
 

@@ -3,7 +3,7 @@
 * Author: Sebastien Decugis <sdecugis@freediameter.net> and						 *
 * Thomas Klausner <tk@giga.or.at>									 *
 * 													 *
-* Copyright (c) 2013, 2014, WIDE Project and NICT							 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -172,6 +172,7 @@ int redir_entry_destroy(struct redir_entry * e);
 /* Functions for expiry */
 void * redir_exp_thr_fct(void * arg);
 int redir_exp_set(struct redir_entry * e, uint32_t duration);
+void redir_exp_fini(void);
 
 /* Forward cb */
 int redir_fwd_cb(void * cbdata, struct msg ** msg);

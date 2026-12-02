@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -60,6 +60,8 @@ GCC_DIAG_ON("-Wdeprecated-declarations")
 #include <time.h>
 #include <libgen.h>
 #include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 
 /* Define the return code values */
 #define PASS	0
@@ -109,6 +111,59 @@ static char * tbuf = NULL; size_t tbuflen = 0;
 }
 
 static pthread_t signal_thr;
+
+extern char **environ;
+
+static void timeout_backtrace(void)
+{
+	posix_spawnattr_t attr;
+	sigset_t mask;
+	pid_t debugger;
+	char pid[32];
+	char *argv[] = { "gdb", "-nx", "-batch", "-ex", "set auto-load off",
+			 "-ex", "set pagination off", "-ex", "thread apply all bt",
+			 "-p", pid, NULL };
+	struct timespec pause = { 0, 100000000 };
+	int ret, status, i;
+
+	snprintf(pid, sizeof(pid), "%ld", (long)getpid());
+	ret = posix_spawnattr_init(&attr);
+	if (ret) {
+		LOG_E("Cannot initialize timeout backtrace: %s", strerror(ret));
+		return;
+	}
+	sigemptyset(&mask);
+	ret = posix_spawnattr_setsigmask(&attr, &mask);
+	if (!ret)
+		ret = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK);
+	if (!ret)
+		ret = posix_spawnp(&debugger, "gdb", NULL, &attr, argv, environ);
+	posix_spawnattr_destroy(&attr);
+	if (ret) {
+		LOG_E("Cannot start timeout backtrace debugger: %s", strerror(ret));
+		return;
+	}
+
+	for (i = 0; i < 150; i++) {
+		pid_t result = waitpid(debugger, &status, WNOHANG);
+		if (result == debugger) {
+			if (!WIFEXITED(status) || WEXITSTATUS(status))
+				LOG_E("Timeout backtrace debugger failed (status %d).", status);
+			return;
+		}
+		if (result < 0 && errno != EINTR) {
+			LOG_E("Cannot wait for timeout backtrace debugger: %s", strerror(errno));
+			return;
+		}
+		nanosleep(&pause, NULL);
+	}
+	LOG_E("Timeout backtrace debugger did not finish within 15 seconds.");
+	if (kill(debugger, SIGKILL) < 0 && errno != ESRCH)
+		LOG_E("Cannot stop timeout backtrace debugger: %s", strerror(errno));
+	while (waitpid(debugger, &status, 0) < 0 && errno == EINTR)
+		;
+}
+
 static void * signal_catch(void * arg)
 {
 	int sig;
@@ -125,6 +180,7 @@ static void * signal_catch(void * arg)
 	
 	/* Now wait for sigwait or cancellation */
 	CHECK_POSIX_DO( sigwait(&ss, &sig),  );
+	timeout_backtrace();
 	FAILTEST("The timeout (" _stringize(TEST_TIMEOUT) " sec) was reached. Use -n or change TEST_TIMEOUT if the test needs more time to execute.");
 	
 	return NULL;

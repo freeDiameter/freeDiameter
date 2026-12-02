@@ -278,10 +278,12 @@ static void set_target_to_avp_value(union avp_value *avp_value, struct avp_targe
 		return;
 	}
 	if ((ret=fd_msg_avp_setvalue(avp, avp_value)) != 0) {
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp), /* continue */ );
 		fd_log_error("internal error, cannot set value for AVP '%s': %s", final->name, strerror(ret));
 		return;
 	}
 	if (schedule_for_adding(avp, target, store) != 0) {
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp), /* continue */ );
 		fd_log_error("internal error, cannot add AVP '%s' to message", final->name);
 		return;
 	}
@@ -480,7 +482,8 @@ static int evaluate_variables(struct avp *avp, struct avp_match *subtree, struct
 				else {
 					/* keep value if it's a variable */
 					if (subtree_match->variable_index >= 0) {
-						avp_value_copy(basetype, header->avp_value, &values[subtree_match->variable_index]);
+						if (avp_value_copy(basetype, header->avp_value, &values[subtree_match->variable_index]) < 0)
+							return -1;
 					}
 				}
 			}
@@ -510,6 +513,7 @@ static int evaluate_variables(struct avp *avp, struct avp_match *subtree, struct
 static int replace_avps(struct avp *avp, struct avp_match *subtree, struct store *store, struct variable_value *values)
 {
 	int nothing_left = 1;
+	int ret;
 	/* for each AVP in message */
 	while (avp) {
 		struct avp_hdr *header = NULL;
@@ -520,11 +524,11 @@ static int replace_avps(struct avp *avp, struct avp_match *subtree, struct store
 
 		if (fd_msg_avp_hdr(avp, &header) != 0) {
 			fd_log_notice("internal error: unable to get header for AVP");
-			return 0;
+			return -1;
 		}
 		if (fd_msg_model(avp, &model) != 0) {
 			fd_log_notice("internal error: unable to get model for AVP (%d, vendor %d)", header->avp_code, header->avp_vendor);
-			return 0;
+			return -1;
 		}
 		if (model == NULL) {
 			fd_log_error("unknown AVP (%d, vendor %d) (not in dictionary), skipping", header->avp_code, header->avp_vendor);
@@ -534,7 +538,10 @@ static int replace_avps(struct avp *avp, struct avp_match *subtree, struct store
 			struct avp_match *subtree_match;
 			enum dict_avp_basetype basetype = AVP_TYPE_OCTETSTRING;
 
-			fd_dict_getval(model, &dictdata);
+			if (fd_dict_getval(model, &dictdata) != 0) {
+				fd_log_error("internal error: unable to get dictionary data for AVP (%d, vendor %d)", header->avp_code, header->avp_vendor);
+				return -1;
+			}
 			avp_name = dictdata.avp_name;
 			basetype = dictdata.avp_basetype;
 			/* check if it exists in the subtree */
@@ -554,11 +561,14 @@ static int replace_avps(struct avp *avp, struct avp_match *subtree, struct store
 					fd_log_debug("%s: grouped AVP '%s'", MODULE_NAME, avp_name);
 					if (fd_msg_browse(avp, MSG_BRW_FIRST_CHILD, &child, NULL) != 0) {
 						fd_log_notice("internal error: unable to browse message at AVP (%d, vendor %d)", header->avp_code, header->avp_vendor);
-						return 0;
+						return -1;
 					}
 
 					/* replace_avps returns 1 if the AVP was emptied out */
-					if (replace_avps(child, subtree_match->children, store, values)) {
+					ret = replace_avps(child, subtree_match->children, store, values);
+					if (ret < 0)
+						return ret;
+					if (ret > 0) {
 						fd_log_debug("%s: removing empty grouped AVP '%s'", MODULE_NAME, avp_name);
 						delete = 1;
 					}
@@ -579,10 +589,16 @@ static int replace_avps(struct avp *avp, struct avp_match *subtree, struct store
 				}
 			}
 		}
-		fd_msg_browse(avp, MSG_BRW_NEXT, &next, NULL);
+		if (fd_msg_browse(avp, MSG_BRW_NEXT, &next, NULL) != 0) {
+			fd_log_notice("internal error: unable to browse message after AVP (%d, vendor %d)", header->avp_code, header->avp_vendor);
+			return -1;
+		}
 		if (delete) {
 			/* remove AVP from message */
-			fd_msg_free((msg_or_avp *)avp);
+			if (fd_msg_free((msg_or_avp *)avp) != 0) {
+				fd_log_notice("internal error: unable to remove AVP (%d, vendor %d)", header->avp_code, header->avp_vendor);
+				return -1;
+			}
 		} else {
 		    nothing_left = 0;
 		}
@@ -767,7 +783,7 @@ static int rt_rewrite_entry(char * conffile)
 	int ret;
 	config_file = conffile;
 
-	pthread_rwlock_init(&rt_rewrite_lock, NULL);
+	CHECK_POSIX( pthread_rwlock_init(&rt_rewrite_lock, NULL) );
 
 	if (pthread_rwlock_wrlock(&rt_rewrite_lock) != 0) {
 		fd_log_notice("%s: write-lock failed, aborting", MODULE_NAME);
@@ -802,7 +818,11 @@ static int rt_rewrite_entry(char * conffile)
 void fd_ext_fini(void)
 {
 	/* Unregister the callbacks */
-	fd_rt_fwd_unregister(rt_rewrite_handle, NULL);
+	CHECK_FCT_DO(fd_rt_fwd_unregister(rt_rewrite_handle, NULL), /* continue */);
+	avp_match_free(avp_match_start);
+	avp_match_free(avp_variable_start);
+	avp_add_free(avp_add_start);
+	pthread_rwlock_destroy(&rt_rewrite_lock);
 	return ;
 }
 

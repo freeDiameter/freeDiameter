@@ -36,6 +36,7 @@
 #include <freeDiameter/extension.h>
 #include <json/json.h>
 #include <json/SchemaValidator.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 
 extern const char *dict_json_dict_schema;
@@ -689,23 +690,39 @@ parse_json_from_file(const char *conffile, Json::Value &jv)
         struct stat sb;
         char *buf;
         FILE *fp;
+        int fd;
         Json::Reader reader;
         static Json::SchemaValidator *validator = NULL;
 
-        if (conffile == NULL || stat(conffile, &sb) < 0 || !S_ISREG(sb.st_mode)) {
+        if (conffile == NULL) {
                 LOG_E("invalid or missing configuration: %s", conffile ?: "(null)");
+                return false;
+        }
+        /* Do not block on a FIFO before checking the opened file type. */
+        if ((fd=open(conffile, O_RDONLY | O_NONBLOCK)) < 0) {
+                LOG_E("error opening file '%s': %s", conffile, strerror(errno));
+                return false;
+        }
+        if (fstat(fd, &sb) < 0 || !S_ISREG(sb.st_mode)) {
+                LOG_E("invalid configuration file: %s", conffile);
+                (void)close(fd);
+                return false;
+        }
+        if ((fp=fdopen(fd, "r")) == NULL) {
+                LOG_E("error opening stream for '%s': %s", conffile, strerror(errno));
+                (void)close(fd);
                 return false;
         }
         if ((buf=(char *)malloc(static_cast<size_t>(sb.st_size + 1))) == NULL) {
                 LOG_E("malloc failure of %zu bytes", static_cast<size_t>(sb.st_size));
-                return false;
-        }
-        if ((fp=fopen(conffile, "r")) == NULL) {
-                LOG_E("error opening file '%s': %s", conffile, strerror(errno));
+                (void)fclose(fp);
                 return false;
         }
         if (fread(buf, static_cast<size_t>(sb.st_size), 1, fp) != 1) {
-                LOG_E("error reading from file '%s': %s", conffile, strerror(errno));
+                LOG_E("error reading from file '%s': %s", conffile,
+                      ferror(fp) ? strerror(errno) : "unexpected end of file");
+                (void)fclose(fp);
+                free(buf);
                 return false;
         }
         (void)fclose(fp);
@@ -714,6 +731,7 @@ parse_json_from_file(const char *conffile, Json::Value &jv)
 
         if (!reader.parse (buf, jv)) {
                 LOG_E("error parsing JSON data from file '%s': %s", conffile, reader.getFormattedErrorMessages().c_str());
+                free(buf);
                 return false;
         }
         free(buf);

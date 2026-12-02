@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -41,6 +41,7 @@
 extern "C" {
 #endif
 
+/* Include <freeDiameter/freeDiameter-host.h> before this header. */
 #include <freeDiameter/libfdproto.h>
 #include <gnutls/gnutls.h>
 #include <gnutls/x509.h>
@@ -101,13 +102,28 @@ int fd_core_start(void);
 /* Block until the framework has completed its initialization -- useful for extensions */
 int fd_core_waitstartcomplete(void);
 
-/* Initialize shutdown of the framework */
+/* Initialize shutdown without a forced-exit watchdog (equivalent to timeout -1).
+ * Nonblocking once the framework is running; otherwise teardown is synchronous.
+ * Before the framework is running, do not call concurrently with
+ * fd_core_parseconf() or fd_core_start(). */
 int fd_core_shutdown(void);
 
-/* Wait for the shutdown to be complete -- this should always be called after fd_core_shutdown */
+/* Initialize shutdown with a total timeout in seconds.
+ * The lifecycle concurrency constraint for fd_core_shutdown() also applies.
+ * -1 disables the forced-exit watchdog; 0 requests immediate failure exit.
+ * A nonnegative timeout terminates the entire process with EXIT_FAILURE if
+ * teardown does not complete, including when this library is embedded.
+ * The first shutdown request wins; subsequent requests do not change its timeout.
+ * Returns EINVAL for values below -1, or a clock/thread error if the watchdog
+ * cannot be started (shutdown has not been initiated in that case).
+ * Shorter drain and peer-disconnection deadlines are unchanged by this timeout. */
+int fd_core_shutdown_timeout(int timeout);
+
+/* Wait for the shutdown to be complete -- this should always be called after fd_core_shutdown. */
 int fd_core_wait_shutdown_complete(void);
 
-/* Forcibly shutdown any Diameter connections */
+/* Forcibly shut down Diameter connections. Peer storage is released at framework shutdown.
+ * Returns EBUSY during framework shutdown. */
 int fd_connections_shutdown(void);
 
 /*============================================================*/
@@ -131,9 +147,9 @@ struct fd_config {
 	
 	uint16_t	 cnf_port;	/* the local port for legacy Diameter (default: 3868) in host byte order */
 	uint16_t	 cnf_port_tls;	/* the local port for Diameter/TLS (default: 5868) in host byte order */
-	uint16_t	 cnf_port_3436; /* Open an additional server port to listen to old TLS/SCTP clients (RFC3436, freeDiameter versions < 1.2.0) */
 	uint16_t	 cnf_sctp_str;	/* default max number of streams for SCTP associations (def: 30) */
 	struct fd_list	 cnf_endpoints;	/* the local endpoints to bind the server to. list of struct fd_endpoint. default is empty (bind all). After servers are started, this is the actual list of endpoints including port information. */
+	struct fd_list	 cnf_private_endpoints;	/* listener endpoints not advertised in CER/CEA or on other listener sockets */
 	int		 cnf_thr_srv;	/* Number of threads per servers handling the connection state machines */
 	int		 cnf_processing_peers_minimum;	/* Number of processing peers that must be connected before other peers may connect */
 	regex_t		 cnf_processing_peers_pattern_regex;	/* Regex pattern for identifying processing peers */
@@ -261,8 +277,9 @@ extern const char *peer_state_str[];
 #define PI_SEC_TLS_OLD	2	/* Old TLS security (use Inband-Security-Id AVP during CER/CEA) */
 				/* Set sec = 3 to authorize use of (Inband-Security-Id == NONE) with this peer, sec = 2 only authorizing TLS */
 				
-#define PI_SCTPSEC_DEF	0	/* Use DTLS over SCTP to connect to this peer (default) */
+#define PI_SCTPSEC_DEF	0	/* Build default: DTLS/SCTP with ENABLE_DTLS_SCTP, otherwise RFC3436 TLS/SCTP */
 #define PI_SCTPSEC_3436	1	/* Use TLS over SCTP to connect to this peer (RFC3436) */
+#define PI_SCTPSEC_DTLS	2	/* Require DTLS for outgoing secure SCTP */
 
 #define PI_EXP_NONE	0	/* the peer entry does not expire */
 #define PI_EXP_INACTIVE	1	/* the peer entry expires (i.e. is deleted) after pi_lft seconds without activity */
@@ -282,7 +299,7 @@ struct peer_info {
 			unsigned	pro4 :2;	/* PI_P4_* */
 			unsigned	alg :1;		/* PI_ALGPREF_* */
 			unsigned	sec :2;		/* PI_SEC_* */
-			unsigned	sctpsec :1;	/* PI_SCTPSEC_* */
+			unsigned	sctpsec :2;	/* PI_SCTPSEC_* */
 			unsigned	exp :1;		/* PI_EXP_* */
 			unsigned	persist :1;	/* PI_PRST_* */
 			
@@ -290,6 +307,8 @@ struct peer_info {
 		
 		DiamId_t	pic_realm;	/* If configured, the daemon will check the received realm in CER/CEA matches this. */
 		uint16_t	pic_port; 	/* port to connect to. 0: default. */
+		sSS		pic_bind_address;	/* Optional local source address for outgoing connections. */
+		unsigned	pic_bind_addr_set : 1;
 		
 		uint32_t 	pic_lft;	/* lifetime of this peer when inactive (see pic_flags.exp definition) */
 		int		pic_tctimer; 	/* use this value for TcTimer instead of global, if != 0 */
@@ -302,7 +321,7 @@ struct peer_info {
 	struct {
 		
 		/* enum peer_state	pir_state; */ 
-		/* Since 1.1.0, read the state with fd_peer_getstate(peer). */
+		/* Since 1.1.0, read the state with fd_peer_get_state(peer). */
 		
 		DiamId_t	pir_realm;	/* The received realm in CER/CEA. */
 		size_t		pir_realmlen;	/* length of the realm */
@@ -348,7 +367,7 @@ extern pthread_rwlock_t fd_g_peers_rw; /* protect the list */
  * PARAMETERS:
  *  info 	: Information to create the peer.
  *  orig_dbg	: A string indicating the origin of the peer information, for debug (ex: conf, redirect, ...)
- *  cb		: optional, a callback to call (once) when the peer connection is established or failed
+ *  cb		: optional callback called once on reaching OPEN or pre-OPEN destruction.
  *  cb_data	: opaque data to pass to the callback.
  *
  * DESCRIPTION: 
@@ -358,11 +377,11 @@ extern pthread_rwlock_t fd_g_peers_rw; /* protect the list */
  * not empty, which is simply moved into the created object. It means that the list
  * items must have been malloc'd, so that they can be freed.
  *
- *  If cb is not null, the callback is called when the connection is in OPEN state or
- * when an error has occurred. The callback should use the pi_state information to 
- * determine which one it is. If the first parameter of the called callback is NULL, it 
- * means that the peer is being destroyed before attempt success / failure. 
- * cb is called to allow freeing cb_data in  * this case.
+ *  If cb is not NULL, it is called once when the peer reaches OPEN, with its
+ * peer_info as the first argument. If the peer is destroyed before reaching
+ * OPEN, it is called with NULL so cb_data can be released. Failed connection
+ * attempts do not invoke cb while the peer remains registered. The daemon
+ * does not free cb_data.
  *
  *  The orig_dbg string is only useful for easing debug, and can be left to NULL.
  *
@@ -370,6 +389,7 @@ extern pthread_rwlock_t fd_g_peers_rw; /* protect the list */
  *  0      	: The peer is added.
  *  EINVAL 	: A parameter is invalid.
  *  EEXIST 	: A peer with the same Diameter-Id is already in the list.
+ *  EBUSY       : Framework shutdown has begun; no new peers can be added.
  *  (other standard errors may be returned, too, with their standard meaning. Example:
  *    ENOMEM 	: Memory allocation for the new object element failed.)
  */
@@ -414,14 +434,14 @@ int fd_peer_get_state(struct peer_hdr *peer);
  * PARAMETERS:
  *  peer	: The peer which information to be read
  *  buf		: Where to store the protocol information
- *  len		: available space in bug
+ *  len		: available space in buf
  *
  * DESCRIPTION: 
  *   Creates a string describing the current connection to this peer, e.g.: "TCP,TLS,soc#3".
  *
  * RETURN VALUE:
  *  0   : buffer was written
- * >=0	: error code.
+ *  !0	: an error code.
  */
 int fd_peer_cnx_proto_info(struct peer_hdr *peer, char * buf, size_t len);
 
@@ -439,7 +459,7 @@ int fd_peer_cnx_proto_info(struct peer_hdr *peer, char * buf, size_t len);
  *  of the workload of this peer.
  *
  * RETURN VALUE:
- *  0  : The load parameter has been updated. (it should have a positive value always)
+ *  0  : The load parameters have been updated; either count may be zero when no requests are pending.
  * !0  : An error occurred
  */
 int fd_peer_get_load_pending(struct peer_hdr *peer, long * to_receive, long * to_send);
@@ -538,15 +558,20 @@ int fd_peer_validate_register ( int (*peer_validate)(struct peer_info * /* info 
  * expirecb is called in a dedicated thread.
  * 
  *    The prototype for the expirecb callback function is:
- *     void expirecb(void * data, struct peer_hdr * sentto, struct msg ** request)
+ *     void expirecb(void * data, DiamId_t sentto, size_t sentto_len, struct msg ** request)
  *	where:
  *		data   : opaque data that was registered along with the callback.
- *              sentto : pointer to the peer to which the message was sent and no answer received within timeout.
+ *              sentto : Diameter identity of the peer to which the message was sent.
+ *              sentto_len : length of the identity in bytes.
  *		request: location of the pointer to the request that was not answered.
  *
  * RETURN VALUE:
  *  0      	: The message has been queued for sending (sending may fail asynchronously).
  *  EINVAL 	: A parameter is invalid (ex: anscb provided but message is not a request).
+ *  EBUSY       : Shutdown has begun and the message cannot be admitted. The caller retains *pmsg.
+ *                New local requests are rejected during shutdown, except from routing or
+ *                dispatch callbacks processing admitted work. Previously admitted messages
+ *                and answers remain admissible until routing and dispatch are stopped.
  *  ...
  */
 int fd_msg_send ( struct msg ** pmsg, void (*anscb)(void *, struct msg **), void * data );
@@ -664,7 +689,7 @@ int fd_disp_app_support ( struct dict_object * app, struct dict_object * vendor,
  *   - a thread (routing-in) picks the message and takes the decision if it is handled locally or forwarded, 
  *       based on local capabilities (registered by extensions with fd_disp_app_support).
  *   - If the message is handled locally, it is queued in fd_g_local.
- *   - Another thread (dispatch.c) will handle this message and pass it to registered callbacks (see fd_disp_register in libfreeDiameter.h).
+ *   - Another thread (dispatch.c) will handle this message and pass it to registered callbacks (see fd_disp_register in libfdproto.h).
  *
  * (*) FWD messages details:
  *   - The process is the same as for IN messages, until the routing-in threads makes its decision that the message is not handled locally.
@@ -680,11 +705,11 @@ int fd_disp_app_support ( struct dict_object * app, struct dict_object * vendor,
  *      - create a list of all known peers in the "OPEN" state.
  *      - remove from that list all peers that are in a Route-Record AVP of the message, to avoid routing loops.
  *      - remove also all peers that have previously replied an error message for this message.
- *   - If the list is empty, create an error UNABLE_TO_DELIVER (note: should we trig dynamic discovery here???) and reply.
- *   - Otherwise, call all callbacks registered by function fd_rt_out_register, with the list of peers and the message.
+ *   - Call all callbacks registered by function fd_rt_out_register, even when the candidate list is empty.
  *   - Order the resulting list of peers by score (see below), and sent the message to the peer with highest (positive) score.
  *    - in case the peer is no longer in the "OPEN" state, send the message to the second peer in the list.
- *      - if no peer is in OPEN state anymore, restart the process of creating the list.
+ *   - If no candidate can be used, optionally call the registered OUT recovery callback.
+ *     Without recovery, reply with UNABLE_TO_DELIVER.
  *   - Once a peer has been selected, the message is queued into that peer's outgoing queue.
  *
  * The following functions allow an extension to register or remove a callback as described above.
@@ -736,7 +761,8 @@ int fd_rt_fwd_register ( int (*rt_fwd_cb)(void * cbdata, struct msg ** msg), voi
  *
  * RETURN VALUE:
  *  0      	: Operation complete.
- *  !0 		: An error occurred -- will result in daemon's termination.
+ *  !0 		: An error occurred; any message still owned by the framework is
+ *            dropped, and a routing-error hook is raised.
  */
 
 /*
@@ -815,7 +841,8 @@ int fd_rt_out_register ( int (*rt_out_cb)(void * cbdata, struct msg ** pmsg, str
  *
  * RETURN VALUE:
  *  0      	: Operation complete.
- *  !0 		: An error occurred.
+ *  !0 		: An error occurred; any message still owned by the framework is
+ *            dropped, and a routing-error hook is raised.
  */
 
 /*
@@ -833,6 +860,42 @@ int fd_rt_out_register ( int (*rt_out_cb)(void * cbdata, struct msg ** pmsg, str
  *  EINVAL 	: A parameter is invalid.
  */
 int fd_rt_out_unregister ( struct fd_rt_out_hdl * handler, void ** cbdata );
+
+/*
+ * Optional last-resort OUT recovery. Only one handler may be registered (EEXIST
+ * otherwise). Called for requests only, after normal scoring and all sends have
+ * failed, at most once per request, including subsequent failover/requeues.
+ *
+ * The callback must return promptly: enqueue asynchronous work, never perform
+ * discovery or wait for peers here. It may take ownership by storing *pmsg and
+ * setting *pmsg = NULL; otherwise the original UNABLE_TO_DELIVER is generated.
+ * The return value does not change this ownership rule. Do not replace *pmsg.
+ * Calls can be concurrent. Registration APIs and resume must not be called from
+ * recovery callbacks (including indirectly through other callbacks).
+ *
+ * unregister waits for callbacks to finish, but not asynchronous work. Before
+ * unloading, unregister, stop/join workers, and resume or free every held request.
+ * No callback or worker may reference extension code/data after unload.
+ *
+ * resume(pmsg, 1) refreshes OPEN candidates, retaining routing-error history and
+ * Route-Record exclusions, then requeues without another recovery invocation.
+ * resume(pmsg, 0) generates the original UNABLE_TO_DELIVER immediately. There is
+ * no automatic retry/deadline: the owner must bound held time and complete/free
+ * every request. A held request must have a single owner; do not resume/free it
+ * concurrently. Neither resume nor unregister should be called with a lock
+ * needed by the recovery callback held.
+ *
+ * A successful resume consumes *pmsg. On error the caller owns the non-NULL
+ * *pmsg (which may already have become an answer for retry=0) and must free it.
+ * Shutdown disables recovery and resume before routing queues are destroyed:
+ * resume returns ESHUTDOWN retaining ownership; the extension must free it.
+ * An already-entered callback may finish taking ownership during shutdown.
+ */
+struct fd_rt_out_recovery_hdl;
+int fd_rt_out_recovery_register(int (*cb)(void *cbdata, struct msg **pmsg),
+			       void *cbdata, struct fd_rt_out_recovery_hdl **handler);
+int fd_rt_out_recovery_unregister(struct fd_rt_out_recovery_hdl *handler, void **cbdata);
+int fd_rt_out_recovery_resume(struct msg **pmsg, int retry);
 
 
 /*============================================================*/
@@ -965,7 +1028,9 @@ int fd_app_count(struct fd_list * list);
  *  - create statistics information on the throughput
  *  - ...
  *
- *  IMPORTANT: the callback MUST NOT change the memory pointed by the different parameters (peer, message, ...)
+ *  IMPORTANT: Do not modify the peer, message, or other objects passed to a
+ * hook, except where that hook's description explicitly permits it (for
+ * example, message contents may be changed during HOOK_MESSAGE_SENDING).
  *
  * RETURN VALUE:
  *  none.
@@ -1131,12 +1196,13 @@ struct fd_cnx_rcvdata {
  *                           The memory is already allocated and blanked, so you can pass NULL if no further handling is required.
  *  permsgdata_fini_cb  : function called when a message is being disposed. It should free the resources associated with the fd_hook_permsgdata. 
  *                           You can pass NULL if no special handling is required. The memory of the permsgdata structure itself will be freed by the framework.
- *  new_handle          : On success, a handler to the registered callback is stored here. 
- *		             This handler will be used to unregister the cb.
+ *  new_handle          : On success, a handle for associating per-message data
+ *                       with hook registrations is stored here.
  *
  * DESCRIPTION: 
  *   Register a new fd_hook_data_hdl. This handle is used during hooks registration (see below) in order to associate data with the messages, to allow keeping tracking of the message easily.
- *  Note that these handlers are statically allocated and cannot be unregistered. FD_HOOK_HANDLE_LIMIT handlers can be registered at maximum (recompile libfdproto if you change this value)
+ *  Note that these handlers are statically allocated and cannot be unregistered.
+ *  One of the FD_HOOK_HANDLE_LIMIT slots is reserved for the core.
  *
  * RETURN VALUE:
  *  0      	: The callback is registered.
@@ -1172,7 +1238,6 @@ struct fd_hook_hdl;
  *
  * RETURN VALUE:
  *  0      	: The callback is registered.
- *  EEXIST      : Another callback is already registered for this type of hook (HOOK_DATA_RECEIVED).
  *  EINVAL 	: A parameter is invalid.
  *  ENOMEM	: Not enough memory to complete the operation
  */

@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2020, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -39,14 +39,14 @@
 
 /* For development only : */
 %debug 
-%error-verbose
+%define parse.error verbose
 
 /* The parser receives the configuration file filename as parameter */
 %parse-param {char * conffile}
 
 /* Keep track of location */
 %locations 
-%pure-parser
+%define api.pure
 
 %{
 #include "acl_wl.h"
@@ -58,6 +58,7 @@
 /* Forward declaration */
 int yyparse(char * conffile);
 void aw_confrestart(FILE *input_file);
+int aw_conflex_destroy(void);
 
 static int fqdn_added = 0;
 
@@ -83,6 +84,7 @@ int aw_conf_handle(char * conffile)
 	ret = yyparse(conffile);
 
 	fclose(aw_confin);
+	CHECK_FCT(aw_conflex_destroy());
 
 	if (ret != 0) {
 		TRACE_DEBUG (INFO, "acl_wl: Unable to parse the configuration file.");

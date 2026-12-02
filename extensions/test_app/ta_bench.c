@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -106,7 +106,7 @@ static void ta_cb_ans(void * data, struct msg ** msg)
 	struct avp_hdr * hdr;
 	unsigned long dur;
 	
-	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &ts), return );
+	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &ts), goto error );
 
 	/* Value of Result Code */
 	CHECK_FCT_DO( fd_msg_search_avp ( *msg, ta_res_code, &avp), return );
@@ -114,11 +114,7 @@ static void ta_cb_ans(void * data, struct msg ** msg)
 		CHECK_FCT_DO( fd_msg_avp_hdr( avp, &hdr ), return );
 	}
 	if (!avp || !hdr || hdr->avp_value->i32 != 2001) {
-		/* error */
-		CHECK_POSIX_DO( pthread_mutex_lock(&ta_conf->stats_lock), );
-		ta_conf->stats.nb_errs++;
-		CHECK_POSIX_DO( pthread_mutex_unlock(&ta_conf->stats_lock), );
-		goto end;
+		goto error;
 	}
 	
 	/* Check value of Test-AVP */
@@ -150,6 +146,12 @@ static void ta_cb_ans(void * data, struct msg ** msg)
 	ta_conf->stats.nb_recv++;
 	
 	CHECK_POSIX_DO( pthread_mutex_unlock(&ta_conf->stats_lock), );
+	goto end;
+
+error:
+	CHECK_POSIX_DO( pthread_mutex_lock(&ta_conf->stats_lock), );
+	ta_conf->stats.nb_errs++;
+	CHECK_POSIX_DO( pthread_mutex_unlock(&ta_conf->stats_lock), );
 	
 end:	
 	/* Free the message */
@@ -171,6 +173,7 @@ static void ta_bench_test_message()
 	struct avp * avp;
 	union avp_value val;
 	struct ta_mess_info * mi = NULL;
+	int sent = 0;
 	
 	TRACE_DEBUG(FULL, "Creating a new message for sending.");
 	
@@ -234,6 +237,8 @@ static void ta_bench_test_message()
 	
 	/* Send the request */
 	CHECK_FCT_DO( fd_msg_send( &req, ta_cb_ans, mi ), goto out );
+	mi = NULL;
+	sent = 1;
 	
 	/* Increment the counter */
 	CHECK_POSIX_DO( pthread_mutex_lock(&ta_conf->stats_lock), );
@@ -241,6 +246,11 @@ static void ta_bench_test_message()
 	CHECK_POSIX_DO( pthread_mutex_unlock(&ta_conf->stats_lock), );
 
 out:
+	if (req)
+		CHECK_FCT_DO( fd_msg_free(req), );
+	free(mi);
+	if (!sent)
+		CHECK_SYS_DO( my_sem_post(&ta_sem), );
 	return;
 }
 
@@ -257,7 +267,7 @@ static void ta_bench_start() {
 	
 	/* We will run for ta_conf->bench_duration seconds */
 	LOG_N("Starting benchmark client, %ds", ta_conf->bench_duration);
-	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &end_time), );
+	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &end_time), return );
 	end_time.tv_sec += ta_conf->bench_duration;
 	
 	/* Now loop until timeout is reached */
@@ -273,7 +283,10 @@ static void ta_bench_start() {
 		}
 		
 		/* Update the current time */
-		CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &now), );
+		CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &now), {
+			CHECK_SYS_DO( my_sem_post(&ta_sem), );
+			return;
+		} );
 		
 		if (!TS_IS_INFERIOR(&now, &end_time))
 			break;
@@ -284,7 +297,10 @@ static void ta_bench_start() {
 	
 	do {
 		CHECK_POSIX_DO( pthread_mutex_lock(&ta_conf->stats_lock), );
-		CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &now), ); /* Re-read the time because we might have spent some time wiating for the mutex */
+		CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &now), {
+			CHECK_POSIX_DO( pthread_mutex_unlock(&ta_conf->stats_lock), );
+			return;
+		} ); /* Re-read the time because we might have spent some time wiating for the mutex */
 		memcpy(&end, &ta_conf->stats, sizeof(struct ta_stats));
 		CHECK_POSIX_DO( pthread_mutex_unlock(&ta_conf->stats_lock), );
 		

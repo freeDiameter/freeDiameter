@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2012, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -40,7 +40,8 @@
 int clock_gettime(int clk_id, struct timespec* ts)
 {
 	struct timeval tv;
-	gettimeofday (&tv, NULL);
+	if (gettimeofday (&tv, NULL) != 0)
+		return -1;
 	ts->tv_sec = tv.tv_sec;
 	ts->tv_nsec = tv.tv_usec * 1000;
 	return 0;

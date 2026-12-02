@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -35,6 +35,21 @@
 
 #include "tests.h"
 
+static int pmd_init_count;
+static int pmd_fini_count;
+
+static void test_pmd_init(struct fd_hook_permsgdata *pmd)
+{
+	(void)pmd;
+	pmd_init_count++;
+}
+
+static void test_pmd_fini(struct fd_hook_permsgdata *pmd)
+{
+	(void)pmd;
+	pmd_fini_count++;
+}
+
 /* Main test routine */
 int main(int argc, char *argv[])
 {
@@ -44,6 +59,43 @@ int main(int argc, char *argv[])
 	
 	/* First, initialize the daemon modules */
 	INIT_FD();
+
+	/* Exercise message cleanup with and without per-message hook data. */
+	{
+		struct msg *msg = NULL;
+		struct fd_hook_data_hdl *hdl = NULL;
+		struct fd_msg_pmdl received;
+		uint32_t malformed[6] = { 0 };
+		unsigned char *raw = (unsigned char *)malformed;
+
+		CHECK( 0, fd_msg_new(NULL, 0, &msg) );
+		CHECK( 1, fd_msg_pmdl_get(msg)->sentinel.o == NULL );
+		CHECK( 0, fd_msg_free(msg) );
+
+		CHECK( 0, fd_hook_data_register(1, test_pmd_init, test_pmd_fini, &hdl) );
+		CHECK( 0, fd_msg_new(NULL, 0, &msg) );
+		CHECK( 1, fd_hook_get_pmd(hdl, msg) != NULL );
+		CHECK( 1, pmd_init_count );
+		CHECK( 0, pmd_fini_count );
+		CHECK( 0, fd_msg_free(msg) );
+		CHECK( 1, pmd_fini_count );
+
+		CHECK( 0, fd_msg_new(NULL, 0, &msg) );
+		fd_list_init(&received.sentinel, NULL);
+		CHECK( 0, pthread_mutex_init(&received.lock, NULL) );
+		fd_hook_associate(msg, &received);
+		CHECK( 1, fd_msg_pmdl_get(msg)->sentinel.o != NULL );
+		CHECK( 0, fd_msg_free(msg) );
+		CHECK( 1, pmd_fini_count );
+
+		/* A truncated AVP fails after allocating and initializing a message. */
+		raw[0] = 1;
+		raw[3] = sizeof(malformed);
+		msg = NULL;
+		CHECK( EBADMSG, fd_msg_parse_buffer(&raw, sizeof(malformed), &msg) );
+		CHECK( 1, msg == NULL );
+		CHECK( 1, raw == (unsigned char *)malformed );
+	}
 	
 	/* Create the message object from model */
 	{
@@ -678,11 +730,52 @@ int main(int argc, char *argv[])
 			CHECK( buf_cpy ? 1 : 0, 1);	\
 			memcpy(buf_cpy, buf, 344);	\
 		}
+
+		/* A deeply nested grouped AVP must be rejected by dictionary parsing. */
+		{
+			struct dict_object *cmd_model = NULL;
+			struct dict_object *grouped_model = NULL;
+			struct dict_avp_request grouped_req = { 73565, 0, "AVP Test - grouped" };
+			int recursion_depth;
+
+			CHECK( 0, fd_dict_search( fd_g_config->cnf_dict, DICT_COMMAND, CMD_BY_NAME,
+				"Test-Command-Request", &cmd_model, ENOENT ) );
+			CHECK( 0, fd_dict_search( fd_g_config->cnf_dict, DICT_AVP,
+				AVP_BY_NAME_AND_VENDOR, &grouped_req, &grouped_model, ENOENT ) );
+
+			for (recursion_depth = 8; recursion_depth <= 12; recursion_depth += 4) {
+				struct msg *nested_msg = NULL;
+				struct msg *parsed_msg = NULL;
+				struct avp *parent = NULL;
+				struct avp *nested = NULL;
+				unsigned char *nested_buf = NULL;
+				size_t nested_len = 0;
+				int level;
+
+				CHECK( 0, fd_msg_new( cmd_model, 0, &nested_msg ) );
+
+				/* Add grouped AVPs, each containing the next one. */
+				for (level = 0; level < recursion_depth; level++) {
+					CHECK( 0, fd_msg_avp_new( grouped_model, 0, &nested ) );
+					CHECK( 0, fd_msg_avp_add( parent ? (msg_or_avp *)parent : (msg_or_avp *)nested_msg,
+						MSG_BRW_LAST_CHILD, nested ) );
+					parent = nested;
+				}
+
+				CHECK( 0, fd_msg_bufferize( nested_msg, &nested_buf, &nested_len ) );
+				CHECK( 0, fd_msg_free( nested_msg ) );
+				CHECK( 0, fd_msg_parse_buffer( &nested_buf, nested_len, &parsed_msg ) );
+				CHECK( recursion_depth == 8 ? 0 : EBADMSG,
+					fd_msg_parse_dict( parsed_msg, fd_g_config->cnf_dict, NULL ) );
+				CHECK( 0, fd_msg_free( parsed_msg ) );
+			}
+		}
 		
 		/* Test the msg_parse_buffer function */
 		{
 			CPYBUF();
 			CHECK( EBADMSG, fd_msg_parse_buffer( &buf_cpy, 340, &msg) );
+			free(buf_cpy);
 			
 			CPYBUF();
 			CHECK( 0, fd_msg_parse_buffer( &buf_cpy, 344, &msg) );
@@ -937,6 +1030,8 @@ int main(int argc, char *argv[])
 						CHECK( 0, fd_dict_search( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME_AND_VENDOR, &_req, &_avp, ENOENT));	\
 						CHECK( _avp, _conflict );							\
 					}											\
+					if (_pei.pei_avp_free)									\
+						CHECK( 0, fd_msg_free( _pei.pei_avp ) );					\
 				}
 
 			/* ABNF : 
@@ -1019,6 +1114,7 @@ int main(int argc, char *argv[])
 				}
 			}
 		}
+		CHECK( 0, fd_msg_free( msg ) );
 		
 		/* Test the fd_msg_new_answer_from_req function */
 		{
@@ -1030,6 +1126,49 @@ int main(int argc, char *argv[])
 			struct msg_hdr * msgdata = NULL;
 			
 			CHECK( 0, fd_dict_search ( fd_g_config->cnf_dict, DICT_COMMAND, CMD_BY_NAME, "Test-Command-Request", &cmd_model, ENOENT ) );
+
+			/* A failed Proxy-Info copy leaves the request and its session usable. */
+			{
+				struct msg *request;
+				struct session *session, *after;
+
+				CHECK( 0, fd_msg_new(cmd_model, 0, &msg) );
+				request = msg;
+				CHECK( 0, fd_msg_new_session(msg, (os0_t)"copy-error", strlen("copy-error")) );
+				CHECK( 0, fd_msg_sess_get(fd_g_config->cnf_dict, msg, &session, NULL) );
+				ADD_AVP(msg, MSG_BRW_LAST_CHILD, pi1, 0, "Proxy-Info");
+				ADD_AVP(msg, MSG_BRW_LAST_CHILD, pi2, 0, "Proxy-Info");
+				ADD_AVP(pi2, MSG_BRW_LAST_CHILD, avp, 0, "Proxy-Host");
+
+				CHECK( EINVAL, fd_msg_new_answer_from_req(fd_g_config->cnf_dict, &msg, 0) );
+				CHECK( request, msg );
+				CHECK( 0, fd_msg_sess_get(fd_g_config->cnf_dict, msg, &after, NULL) );
+				CHECK( session, after );
+
+				value.os.data = (os0_t)host1;
+				value.os.len = strlen(host1);
+				CHECK( 0, fd_msg_avp_setvalue(avp, &value) );
+				CHECK( 0, fd_msg_new_answer_from_req(fd_g_config->cnf_dict, &msg, 0) );
+				CHECK( 0, fd_msg_free(msg) );
+			}
+
+			/* Reject a nested copy after its temporary AVP tree has been allocated. */
+			{
+				struct msg *request;
+				struct avp *parent;
+				int i;
+
+				CHECK( 0, fd_msg_new(cmd_model, 0, &msg) );
+				request = msg;
+				ADD_AVP(msg, MSG_BRW_LAST_CHILD, parent, 0, "Proxy-Info");
+				for (i = 0; i < 11; i++) {
+					ADD_AVP(parent, MSG_BRW_LAST_CHILD, avp, 0, "Proxy-Info");
+					parent = avp;
+				}
+				CHECK( EBADMSG, fd_msg_new_answer_from_req(fd_g_config->cnf_dict, &msg, 0) );
+				CHECK( request, msg );
+				CHECK( 0, fd_msg_free(msg) );
+			}
 			
 			/* Test default behavior without flags */
 			{ 
@@ -1612,6 +1751,55 @@ int main(int argc, char *argv[])
 		CHECK( 0, strcmp( buf4, TEST_IP4 ) );
 	}
 	
+	/* Quiescing rejects new local requests but still accepts answers. */
+	{
+		struct msg *msg = NULL, *queued = NULL;
+		struct msg_hdr *hdr;
+		unsigned long generation, pending;
+		CHECK(0, fd_queues_init());
+		CHECK(0, fd_msg_new(NULL, 0, &msg));
+		CHECK(0, fd_msg_hdr(msg, &hdr));
+		hdr->msg_flags |= CMD_FLAG_REQUEST;
+		CHECK(0, fd_msg_send(&msg, NULL, NULL));
+		CHECK(0, fd_fifo_tryget(fd_g_outgoing, &queued));
+		fd_work_done(NULL);
+		fd_work_snapshot(&generation, &pending);
+		CHECK(1UL, pending);
+		fd_work_quiesce();
+		CHECK(0, fd_msg_send(&queued, NULL, NULL));
+		CHECK(0, fd_fifo_tryget(fd_g_outgoing, &queued));
+		fd_work_done(NULL);
+		CHECK(0, fd_msg_free(queued));
+		fd_work_snapshot(&generation, &pending);
+		CHECK(0UL, pending);
+		{
+			struct peer_info info;
+			memset(&info, 0, sizeof(info));
+			info.pi_diamid = "shutdown.localdomain";
+			CHECK(EBUSY, fd_peer_add(&info, "shutdown test", NULL, NULL));
+			CHECK(EBUSY, fd_connections_shutdown());
+		}
+		CHECK(0, fd_msg_new(NULL, 0, &msg));
+		CHECK(0, fd_msg_hdr(msg, &hdr));
+		hdr->msg_flags |= CMD_FLAG_REQUEST;
+		CHECK(EBUSY, fd_msg_send(&msg, NULL, NULL));
+		CHECK(1, msg != NULL);
+		hdr->msg_flags &= ~CMD_FLAG_REQUEST;
+		CHECK(0, fd_msg_send(&msg, NULL, NULL));
+		CHECK(1, msg == NULL);
+		CHECK(0, fd_fifo_tryget(fd_g_outgoing, &queued));
+		fd_work_done(NULL);
+		CHECK(0, fd_msg_free(queued));
+		fd_work_stop();
+		CHECK(0, fd_msg_new(NULL, 0, &msg));
+		CHECK(EBUSY, fd_msg_send(&msg, NULL, NULL));
+		CHECK(1, msg != NULL);
+		CHECK(0, fd_msg_free(msg));
+		CHECK(0, fd_queues_fini(&fd_g_incoming));
+		CHECK(0, fd_queues_fini(&fd_g_outgoing));
+		CHECK(0, fd_queues_fini(&fd_g_local));
+	}
+
 	/* That's all for the tests yet */
 	PASSTEST();
 } 

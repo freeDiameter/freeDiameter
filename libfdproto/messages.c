@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -41,6 +41,7 @@
 #include "fdproto-internal.h"
 
 #include <sys/param.h>
+#include <time.h>
 
 /* Type of object */
 enum msg_objtype {
@@ -141,6 +142,12 @@ struct msg {
 
 /* Macro to compute the message header size */
 #define GETMSGHDRSZ() 	20
+
+/* Maximum grouped-AVP nesting depth accepted by the dictionary parser.
+ * Bounds the parsedict_do_avp <-> parsedict_do_chain recursion so a crafted
+ * deeply-nested message (e.g. nested Failed-AVP) cannot exhaust the thread
+ * stack. Far above any legitimate Diameter grouping. */
+#define FD_MSG_PARSE_MAXDEPTH 10
 
 /* Macro to cast a msg_avp_t */
 #define _M(_x) ((struct msg *)(_x))
@@ -285,18 +292,18 @@ int fd_msg_new ( struct dict_object * model, int flags, struct msg ** msg )
 		struct dict_cmd_data     dictdata;
 		struct dict_object     	*dictappl;
 		
-		CHECK_FCT_DO( fd_dict_getdict(model, &dict), { free(new); return __ret__; } );
-		CHECK_FCT_DO( fd_dict_getval(model, &dictdata), { free(new); return __ret__; }  );
+		CHECK_FCT_DO( fd_dict_getdict(model, &dict), { CHECK_FCT_DO( fd_msg_free(new), /* continue */ ); return __ret__; } );
+		CHECK_FCT_DO( fd_dict_getval(model, &dictdata), { CHECK_FCT_DO( fd_msg_free(new), /* continue */ ); return __ret__; }  );
 		
 		new->msg_model = model;
 		new->msg_public.msg_flags	= dictdata.cmd_flag_val;
 		new->msg_public.msg_code	= dictdata.cmd_code;
 
 		/* Initialize application from the parent, if any */
-		CHECK_FCT_DO(  fd_dict_search( dict, DICT_APPLICATION, APPLICATION_OF_COMMAND, model, &dictappl, 0), { free(new); return __ret__; }  );
+		CHECK_FCT_DO(  fd_dict_search( dict, DICT_APPLICATION, APPLICATION_OF_COMMAND, model, &dictappl, 0), { CHECK_FCT_DO( fd_msg_free(new), /* continue */ ); return __ret__; }  );
 		if (dictappl != NULL) {
 			struct dict_application_data appdata;
-			CHECK_FCT_DO(  fd_dict_getval(dictappl, &appdata), { free(new); return __ret__; }  );
+			CHECK_FCT_DO(  fd_dict_getval(dictappl, &appdata), { CHECK_FCT_DO( fd_msg_free(new), /* continue */ ); return __ret__; }  );
 			new->msg_public.msg_appl = appdata.application_id;
 		}
 	}
@@ -312,7 +319,7 @@ int fd_msg_new ( struct dict_object * model, int flags, struct msg ** msg )
 
 static int bufferize_avp(unsigned char * buffer, size_t buflen, size_t * offset,  struct avp * avp);
 static int parsebuf_list(unsigned char * buf, size_t buflen, struct fd_list * head);
-static int parsedict_do_chain(struct dictionary * dict, struct fd_list * head, int mandatory, struct fd_pei *error_info);
+static int parsedict_do_chain(struct dictionary * dict, struct fd_list * head, int mandatory, struct fd_pei *error_info, int depth);
 
 
 /* Create answer from a request */
@@ -321,6 +328,10 @@ int fd_msg_new_answer_from_req ( struct dictionary * dict, struct msg ** msg, in
 	struct dict_object * model = NULL;
 	struct msg *qry, *ans;
 	struct session * sess = NULL;
+	struct avp *sid_avp = NULL;
+	struct fd_list avpcpylist = FD_LIST_INITIALIZER(avpcpylist);
+	unsigned char *buf = NULL;
+	int ret;
 	
 	TRACE_ENTRY("%p %x", msg, flags);
 	
@@ -360,57 +371,56 @@ int fd_msg_new_answer_from_req ( struct dictionary * dict, struct msg ** msg, in
 		static struct dict_object * sess_id_avp = NULL;
 		os0_t sid;
 		size_t sidlen;
-		struct avp * avp;
 		union avp_value val;
 		
 		if (!sess_id_avp) {
-			CHECK_FCT_DO( fd_dict_search( dict, DICT_AVP, AVP_BY_NAME, "Session-Id", &sess_id_avp, ENOENT), { free(ans); return __ret__; } );
+			CHECK_FCT_DO( ret = fd_dict_search( dict, DICT_AVP, AVP_BY_NAME, "Session-Id", &sess_id_avp, ENOENT), goto error );
 		}
-		CHECK_FCT_DO( fd_sess_getsid ( sess, &sid, &sidlen ), { free(ans); return __ret__; } );
-		CHECK_FCT_DO( fd_msg_avp_new ( sess_id_avp, 0, &avp ), { free(ans); return __ret__; } );
+		CHECK_FCT_DO( ret = fd_sess_getsid ( sess, &sid, &sidlen ), goto error );
+		CHECK_FCT_DO( ret = fd_msg_avp_new ( sess_id_avp, 0, &sid_avp ), goto error );
 		val.os.data = sid;
 		val.os.len  = sidlen;
-		CHECK_FCT_DO( fd_msg_avp_setvalue( avp, &val ), { free(avp); free(ans); return __ret__; } );
-		CHECK_FCT_DO( fd_msg_avp_add( ans, MSG_BRW_FIRST_CHILD, avp ), { free(avp); free(ans); return __ret__; } );
+		CHECK_FCT_DO( ret = fd_msg_avp_setvalue( sid_avp, &val ), goto error );
+		CHECK_FCT_DO( ret = fd_msg_avp_add( ans, MSG_BRW_FIRST_CHILD, sid_avp ), goto error );
+		sid_avp = NULL;
+		CHECK_FCT_DO( ret = fd_sess_ref_msg(sess), goto error );
 		ans->msg_sess = sess;
-		CHECK_FCT_DO( fd_sess_ref_msg(sess), { free(ans); return __ret__; }  );
 	}
 	
 	/* Add all Proxy-Info AVPs from the query if any */
 	if (! (flags & MSGFL_ANSW_NOPROXYINFO)) {
 		struct avp * avp;
 		struct fd_pei pei;
-		struct fd_list avpcpylist = FD_LIST_INITIALIZER(avpcpylist);
 		
-		CHECK_FCT_DO(  fd_msg_browse(qry, MSG_BRW_FIRST_CHILD, &avp, NULL) , { free(ans); return __ret__; } );
+		CHECK_FCT_DO( ret = fd_msg_browse(qry, MSG_BRW_FIRST_CHILD, &avp, NULL), goto error );
 		while (avp) {
 			if ( (avp->avp_public.avp_code   == AC_PROXY_INFO)
 			  && (avp->avp_public.avp_vendor == 0) ) {
 				/* We found a Proxy-Info, need to duplicate it in the answer */
 
 				/* In order to avoid dealing with all different possibilities of states, we just create a buffer then parse it */
-				unsigned char * buf = NULL;
 				size_t offset = 0;
 
 				/* Create a buffer with the content of the AVP. This is easier than going through the list */
-				CHECK_FCT_DO(  fd_msg_update_length(avp), { free(ans); return __ret__; }  );
-				CHECK_MALLOC_DO(  buf = malloc(avp->avp_public.avp_len), { free(ans); return __ret__; }  );
-				CHECK_FCT_DO( bufferize_avp(buf, avp->avp_public.avp_len, &offset, avp), { free(buf); free(ans); return __ret__; }  );
+				CHECK_FCT_DO( ret = fd_msg_update_length(avp), goto error );
+				CHECK_MALLOC_DO( buf = malloc(avp->avp_public.avp_len), { ret = ENOMEM; goto error; } );
+				CHECK_FCT_DO( ret = bufferize_avp(buf, avp->avp_public.avp_len, &offset, avp), goto error );
 
 				/* Now we parse this buffer to create a copy AVP */
-				CHECK_FCT_DO( parsebuf_list(buf, avp->avp_public.avp_len, &avpcpylist), { free(buf); free(ans); return __ret__; } );
+				CHECK_FCT_DO( ret = parsebuf_list(buf, avp->avp_public.avp_len, &avpcpylist), goto error );
 				
 				/* Parse dictionary objects now to remove the dependency on the buffer */
-				CHECK_FCT_DO( parsedict_do_chain(dict, &avpcpylist, 0, &pei), { /* leaking the avpcpylist -- this should never happen anyway */ free(buf); free(ans); return __ret__; } );
+				CHECK_FCT_DO( ret = parsedict_do_chain(dict, &avpcpylist, 0, &pei, 0), goto error );
 
 				/* Done for this AVP */
 				free(buf);
+				buf = NULL;
 
 				/* We move this AVP now so that we do not parse again in next loop */
 				fd_list_move_end(&ans->msg_chain.children, &avpcpylist);
 			}
 			/* move to next AVP in the message, we can have several Proxy-Info instances */
-			CHECK_FCT_DO( fd_msg_browse(avp, MSG_BRW_NEXT, &avp, NULL), { free(ans); return __ret__; } );
+			CHECK_FCT_DO( ret = fd_msg_browse(avp, MSG_BRW_NEXT, &avp, NULL), goto error );
 		}
 	}
 
@@ -421,6 +431,16 @@ int fd_msg_new_answer_from_req ( struct dictionary * dict, struct msg ** msg, in
 	/* Done */
 	*msg = ans;
 	return 0;
+
+error:
+	if (sid_avp)
+		CHECK_FCT_DO( fd_msg_free(sid_avp), /* continue */ );
+	while (!FD_IS_LIST_EMPTY(&avpcpylist)) {
+		CHECK_FCT_DO( fd_msg_free(_A(avpcpylist.next->o)), break );
+	}
+	free(buf);
+	CHECK_FCT_DO( fd_msg_free(ans), /* continue */ );
+	return ret;
 }
 
 /***************************************************************************************************************/
@@ -682,8 +702,12 @@ static int destroy_obj (struct msg_avp_chain * obj )
 		CHECK_FCT_DO( fd_sess_reclaim_msg ( &_M(obj)->msg_sess ), /* continue */);
 	}
 	
-	if ((obj->type == MSG_MSG) && (_M(obj)->msg_pmdl.sentinel.o != NULL)) {
-		((void (*)(struct fd_msg_pmdl *))_M(obj)->msg_pmdl.sentinel.o)(&_M(obj)->msg_pmdl);
+	if (obj->type == MSG_MSG) {
+		if (_M(obj)->msg_pmdl.sentinel.o != NULL) {
+			((void (*)(struct fd_msg_pmdl *))_M(obj)->msg_pmdl.sentinel.o)(&_M(obj)->msg_pmdl);
+		} else {
+			CHECK_POSIX_DO( pthread_mutex_destroy(&_M(obj)->msg_pmdl.lock), /* continue */ );
+		}
 	}
 	
 	/* free the object */
@@ -1404,8 +1428,9 @@ int fd_msg_source_setrr( struct msg * msg, DiamId_t diamid, size_t diamidlen, st
 {
 	struct dict_object 	*avp_rr_model = NULL;
 	avp_code_t 		 code = AC_ROUTE_RECORD;
-	struct avp 		*avp;
+	struct avp 		*avp = NULL;
 	union avp_value		 val;
+	int			 ret;
 
 	TRACE_ENTRY( "%p %p %zd %p", msg, diamid, diamidlen, dict);
 	
@@ -1432,19 +1457,25 @@ int fd_msg_source_setrr( struct msg * msg, DiamId_t diamid, size_t diamidlen, st
 	}
 
 	/* Create the AVP with this model */
-	CHECK_FCT( fd_msg_avp_new ( avp_rr_model, 0, &avp ) );
+	CHECK_FCT_DO( fd_msg_avp_new ( avp_rr_model, 0, &avp ), { ret = __ret__; goto cleanup; } );
 
 	/* Set the AVP value with the diameter id */
 	memset(&val, 0, sizeof(val));
 	val.os.data = (uint8_t *)diamid;
 	val.os.len  = diamidlen;
-	CHECK_FCT( fd_msg_avp_setvalue( avp, &val ) );
+	CHECK_FCT_DO( fd_msg_avp_setvalue( avp, &val ), { ret = __ret__; goto cleanup; } );
 
 	/* Add the AVP in the message */
-	CHECK_FCT( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ) );
+	CHECK_FCT_DO( fd_msg_avp_add( msg, MSG_BRW_LAST_CHILD, avp ), { ret = __ret__; goto cleanup; } );
+	avp = NULL;
 	
 	/* done */
 	return 0;
+
+cleanup:
+	if (avp)
+		CHECK_FCT_DO( fd_msg_free((msg_or_avp *)avp), /* continue */ );
+	return ret;
 }
 
 int fd_msg_source_get( struct msg * msg, DiamId_t* diamid, size_t * diamidlen )
@@ -1547,11 +1578,16 @@ struct fd_msg_pmdl * fd_msg_pmdl_get(struct msg * msg)
 static uint32_t fd_eteid;
 static pthread_mutex_t fd_eteid_lck = PTHREAD_MUTEX_INITIALIZER;
 
-void fd_msg_eteid_init(void)
+int fd_msg_eteid_init(void)
 {
-	uint32_t t = (uint32_t)time(NULL);
+	struct timespec now;
+	uint32_t t;
+
+	CHECK_SYS( clock_gettime(CLOCK_REALTIME, &now) );
+	t = (uint32_t)now.tv_sec;
 	srand48(t);
-	fd_eteid = (t << 20) | ((uint32_t)lrand48() & ( (1 << 20) - 1 ));
+	fd_eteid = (t << 20) | ((uint32_t)lrand48() & ((1 << 20) - 1));
+	return 0;
 }
 
 uint32_t fd_msg_eteid_get ( void )
@@ -1678,9 +1714,7 @@ int fd_msg_avp_value_encode ( void *data, struct avp *avp )
 				val.os.data = (uint8_t*)data;
 				val.os.len = strlen(data);
 				break;
-			case AVP_TYPE_GROUPED:
 			default:
-				/* There's no obvious rendering for GROUPED AVPs */
 				TRACE_DEBUG(INFO, "This AVP type does not provide a callback to encode formatted data. ENOTSUP.");
 				return ENOTSUP;
 			}
@@ -2085,7 +2119,7 @@ int fd_msg_parse_buffer ( unsigned char ** buffer, size_t buflen, struct msg ** 
 static char error_message[256];
 
 /* Process an AVP. If we are not in recheck, the avp_source must be set. */
-static int parsedict_do_avp(struct dictionary * dict, struct avp * avp, int mandatory, struct fd_pei *error_info)
+static int parsedict_do_avp(struct dictionary * dict, struct avp * avp, int mandatory, struct fd_pei *error_info, int depth)
 {
 	struct dict_avp_data dictdata;
 	struct dict_type_data derivedtypedata;
@@ -2096,21 +2130,37 @@ static int parsedict_do_avp(struct dictionary * dict, struct avp * avp, int mand
 	
 	/* First check we received an AVP as input */
 	CHECK_PARAMS(  CHECK_AVP(avp) );
-	
-	if (avp->avp_model != NULL) {
+
+	/* Bound the grouped-AVP recursion depth to prevent stack exhaustion from a
+	 * crafted deeply-nested message (CWE-674, uncontrolled recursion). */
+	if (depth > FD_MSG_PARSE_MAXDEPTH)
+	{
+		TRACE_DEBUG(INFO, "AVP nesting depth exceeds maximum (%d), rejecting message", FD_MSG_PARSE_MAXDEPTH);
+		if (error_info)
+		{
+			error_info->pei_errcode = "DIAMETER_INVALID_AVP_VALUE";
+			error_info->pei_avp = avp;
+			snprintf(error_message, sizeof(error_message), "AVP nesting depth exceeds the maximum of %d", FD_MSG_PARSE_MAXDEPTH);
+			error_info->pei_message = error_message;
+		}
+		return EBADMSG;
+	}
+
+	if (avp->avp_model != NULL)
+	{
 		/* the model has already been resolved. we do check it is still valid */
 
 		CHECK_FCT(  fd_dict_getval(avp->avp_model, &dictdata)  );
 
 		if ( avp->avp_public.avp_code == dictdata.avp_code  ) {
 			/* Ok then just process the children if any */
-			return parsedict_do_chain(dict, &avp->avp_chain.children, mandatory && (avp->avp_public.avp_flags & AVP_FLAG_MANDATORY), error_info);
+			return parsedict_do_chain(dict, &avp->avp_chain.children, mandatory && (avp->avp_public.avp_flags & AVP_FLAG_MANDATORY), error_info, depth + 1);
 		} else {
 			/* We just erase the old model */
 			avp->avp_model = NULL;
 		}
 	}
-	
+
 	/* Check if we already searched for this model without success */
 	if ((avp->avp_model_not_found.mnf_code != avp->avp_public.avp_code)
 	||  (avp->avp_model_not_found.mnf_vendor != avp->avp_public.avp_vendor)) {
@@ -2224,7 +2274,7 @@ static int parsedict_do_avp(struct dictionary * dict, struct avp * avp, int mand
 					return ret;
 				}  );
 			
-			return parsedict_do_chain(dict, &avp->avp_chain.children, mandatory && (avp->avp_public.avp_flags & AVP_FLAG_MANDATORY), error_info);
+			return parsedict_do_chain(dict, &avp->avp_chain.children, mandatory && (avp->avp_public.avp_flags & AVP_FLAG_MANDATORY), error_info, depth + 1);
 		}
 			
 		case AVP_TYPE_OCTETSTRING:
@@ -2305,7 +2355,7 @@ static int parsedict_do_avp(struct dictionary * dict, struct avp * avp, int mand
 }
 
 /* Process a list of AVPs */
-static int parsedict_do_chain(struct dictionary * dict, struct fd_list * head, int mandatory, struct fd_pei *error_info)
+static int parsedict_do_chain(struct dictionary * dict, struct fd_list * head, int mandatory, struct fd_pei *error_info, int depth)
 {
 	struct fd_list * avpch;
 	
@@ -2316,7 +2366,7 @@ static int parsedict_do_chain(struct dictionary * dict, struct fd_list * head, i
 	
 	/* Now process the list */
 	for (avpch=head->next; avpch != head; avpch = avpch->next) {
-		CHECK_FCT(  parsedict_do_avp(dict, _A(avpch->o), mandatory, error_info)  );
+		CHECK_FCT(  parsedict_do_avp(dict, _A(avpch->o), mandatory, error_info, depth)  );
 	}
 	
 	/* Done */
@@ -2342,7 +2392,7 @@ static int parsedict_do_msg(struct dictionary * dict, struct msg * msg, int only
 		ASSERT(((fd_dict_gettype(msg->msg_model, &dicttype) == 0) && (dicttype == DICT_COMMAND)));
 		(void)fd_dict_getval( msg->msg_model, &data);
 		if ((data.cmd_code != msg->msg_public.msg_code) 
-		||  ((data.cmd_flag_val & data.cmd_flag_mask) != (msg->msg_public.msg_flags && data.cmd_flag_mask))) {
+		||  ((data.cmd_flag_val & data.cmd_flag_mask) != (msg->msg_public.msg_flags & data.cmd_flag_mask))) {
 			msg->msg_model = NULL;
 		} else {
 			goto chain;
@@ -2374,7 +2424,7 @@ static int parsedict_do_msg(struct dictionary * dict, struct msg * msg, int only
 chain:	
 	if (!only_hdr) {
 		/* Then process the children */
-		ret = parsedict_do_chain(dict, &msg->msg_chain.children, 1, error_info);
+		ret = parsedict_do_chain(dict, &msg->msg_chain.children, 1, error_info, 0);
 
 		/* Free the raw buffer if any */
 		if ((ret == 0) && (msg->msg_rawbuffer != NULL)) {
@@ -2406,7 +2456,7 @@ int fd_msg_parse_dict ( msg_or_avp * object, struct dictionary * dict, struct fd
 			return parsedict_do_msg(dict, _M(object), 0, error_info);
 		
 		case MSG_AVP:
-			return parsedict_do_avp(dict, _A(object), 0, error_info);
+			return parsedict_do_avp(dict, _A(object), 0, error_info, 0);
 		
 		default:
 			ASSERT(0);
@@ -2472,7 +2522,7 @@ static struct avp * empty_avp(struct dict_object * model_avp)
 	CHECK_FCT_DO( fd_msg_avp_new(model_avp, 0, &avp ), return NULL );
 	
 	/* Type of the AVP */
-	CHECK_FCT_DO( fd_dict_getval(model_avp, &avp_info), return NULL );
+	CHECK_FCT_DO( fd_dict_getval(model_avp, &avp_info), goto error );
 	
 	/* Set an initial size */
 	avp->avp_public.avp_len = GETAVPHDRSZ( avp->avp_public.avp_flags ) + avp_value_sizes[avp_info.avp_basetype];
@@ -2484,13 +2534,14 @@ static struct avp * empty_avp(struct dict_object * model_avp)
 			val.os.data = os;
 			val.os.len  = sizeof(os);
 			avp->avp_public.avp_len += val.os.len;
+			/* fallthrough */
 		case AVP_TYPE_INTEGER32:
 		case AVP_TYPE_INTEGER64:
 		case AVP_TYPE_UNSIGNED32:
 		case AVP_TYPE_UNSIGNED64:
 		case AVP_TYPE_FLOAT32:
 		case AVP_TYPE_FLOAT64:
-			CHECK_FCT_DO( fd_msg_avp_setvalue(avp, &val), return NULL );
+			CHECK_FCT_DO( fd_msg_avp_setvalue(avp, &val), goto error );
 		case AVP_TYPE_GROUPED:
 			/* For AVP_TYPE_GROUPED we don't do anything */
 			break;
@@ -2499,6 +2550,10 @@ static struct avp * empty_avp(struct dict_object * model_avp)
 	}
 	
 	return avp;
+
+error:
+	fd_msg_free(avp);
+	return NULL;
 }
 
 /* Check that a list of AVPs is compliant with a given rule -- will be iterated on the list of rules */

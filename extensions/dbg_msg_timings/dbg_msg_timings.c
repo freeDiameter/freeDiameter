@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -36,6 +36,8 @@
 /* This extension uses the hooks mechanism to compute some timing information related to messages */
 
 #include <freeDiameter/extension.h>
+#include <errno.h>
+#include <string.h>
 
 struct fd_hook_permsgdata {
 	struct timespec received_on;
@@ -44,6 +46,18 @@ struct fd_hook_permsgdata {
 
 static struct fd_hook_data_hdl *mt_data_hdl = NULL;
 static struct fd_hook_hdl *mt_hdl = NULL;
+
+static int read_clock(struct timespec *time)
+{
+	int ret;
+	if (clock_gettime(CLOCK_REALTIME, time) == 0)
+		return 0;
+	ret = errno;
+	time->tv_sec = 0;
+	LOG_E("dbg_msg_timings: clock_gettime(CLOCK_REALTIME) failed: %s",
+	      strerror(ret));
+	return ret;
+}
 
 /* The callback called when messages are received and sent */
 static void mt_hook_cb(enum fd_hook_type type, struct msg * msg, struct peer_hdr * peer, void * other, struct fd_hook_permsgdata *pmd, void * regdata)
@@ -56,7 +70,8 @@ static void mt_hook_cb(enum fd_hook_type type, struct msg * msg, struct peer_hdr
 	
 	if (type == HOOK_DATA_RECEIVED) {
 		/* We just store the timestamp it was received on */
-		(void)clock_gettime(CLOCK_REALTIME, &pmd->received_on);
+		if (read_clock(&pmd->received_on))
+			return;
 		return;
 	}
 	
@@ -66,15 +81,17 @@ static void mt_hook_cb(enum fd_hook_type type, struct msg * msg, struct peer_hdr
 	CHECK_FCT_DO( fd_msg_hdr(msg, &hdr), return);
 	
 	if (type == HOOK_MESSAGE_RECEIVED) {
-		ASSERT(pmd->received_on.tv_sec); /* otherwise it means the HOOK_DATA_RECEIVED hook was not triggered for this message */
 		if (hdr->msg_flags & CMD_FLAG_REQUEST) {
 			/* We have received a new request, nothing special to do */
 		} else {
+			if (!pmd->received_on.tv_sec)
+				return;
 			/* This is an answer, check how long it took to get it */
 			struct fd_hook_permsgdata *qpmd = fd_hook_get_request_pmd(mt_data_hdl, msg);
 			struct timespec delay;
 			ASSERT(qpmd); /* If we do not have it, we must find out why */
-			ASSERT(qpmd->sent_on.tv_sec); /* same, would mean the HOOK_MESSAGE_SENT hook was not triggered */
+			if (!qpmd->sent_on.tv_sec)
+				return;
 			TS_DIFFERENCE( &delay, &qpmd->sent_on, &pmd->received_on );
 			CHECK_MALLOC_DO( fd_msg_dump_summary(&buf, &len, NULL, msg, NULL, 0, 1), return );
 			LOG_N("[TIMING] RCV ANS %ld.%06ld sec <-'%s': %s", (long)delay.tv_sec, delay.tv_nsec / 1000, peer ? peer->info.pi_diamid : "<unidentified>", buf);
@@ -82,13 +99,15 @@ static void mt_hook_cb(enum fd_hook_type type, struct msg * msg, struct peer_hdr
 	} else if (type == HOOK_MESSAGE_SENT) {
 		DiamId_t source = NULL;
 		
-		(void)clock_gettime(CLOCK_REALTIME, &pmd->sent_on);
+		if (read_clock(&pmd->sent_on))
+			return;
 		
 		/* Is this a forwarded message ? */
 		CHECK_FCT_DO( fd_msg_source_get(msg, &source, NULL), return );
 		if (source) {
 			struct timespec delay;
-			ASSERT(pmd->received_on.tv_sec);
+			if (!pmd->received_on.tv_sec)
+				return;
 			TS_DIFFERENCE( &delay, &pmd->received_on, &pmd->sent_on );
 			CHECK_MALLOC_DO( fd_msg_dump_summary(&buf, &len, NULL, msg, NULL, 0, 1), return );
 			LOG_N("[TIMING] FWD %ld.%06ld sec '%s'->'%s': %s", (long)delay.tv_sec, delay.tv_nsec / 1000, source, peer ? peer->info.pi_diamid : "<unidentified>", buf);

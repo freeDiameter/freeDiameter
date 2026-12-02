@@ -1,0 +1,23 @@
+function(run)
+	execute_process(COMMAND ${ARGV} RESULT_VARIABLE result)
+	if(NOT result EQUAL 0)
+		message(FATAL_ERROR "Command failed (${result}): ${ARGV}")
+	endif()
+endfunction()
+
+unset(ENV{LD_LIBRARY_PATH})
+unset(ENV{DYLD_LIBRARY_PATH})
+unset(ENV{DYLD_FALLBACK_LIBRARY_PATH})
+file(REMOVE_RECURSE "${TEST_ROOT}")
+set(prefix "${TEST_ROOT}/prefix")
+foreach(component freeDiameter-common freeDiameter-daemon)
+	run("${CMAKE_COMMAND}" "-DCMAKE_INSTALL_PREFIX=${prefix}"
+		"-DCMAKE_INSTALL_CONFIG_NAME=${CONFIG}" "-DCOMPONENT=${component}"
+		-P "${BUILD_DIR}/cmake_install.cmake")
+endforeach()
+file(RENAME "${prefix}" "${TEST_ROOT}/relocated")
+set(prefix "${TEST_ROOT}/relocated")
+run("${prefix}/${BIN_DIR}/freeDiameterd" --version)
+if(HAS_ACL)
+	run("${LOADER}" "${prefix}/${EXT_DIR}/acl_wl.fdx")
+endif()

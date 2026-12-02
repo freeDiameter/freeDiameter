@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -93,6 +93,9 @@ struct fifo_item {
 int fd_fifo_new ( struct fifo ** queue, int max )
 {
 	struct fifo * new;
+	int ret;
+	int mutex_initialized = 0;
+	int cond_pull_initialized = 0;
 
 	TRACE_ENTRY( "%p", queue );
 
@@ -105,9 +108,11 @@ int fd_fifo_new ( struct fifo ** queue, int max )
 	memset(new, 0, sizeof(struct fifo));
 
 	new->eyec = FIFO_EYEC;
-	CHECK_POSIX( pthread_mutex_init(&new->mtx, NULL) );
-	CHECK_POSIX( pthread_cond_init(&new->cond_pull, NULL) );
-	CHECK_POSIX( pthread_cond_init(&new->cond_push, NULL) );
+	CHECK_POSIX_DO( pthread_mutex_init(&new->mtx, NULL), { ret = __ret__; goto error; } );
+	mutex_initialized = 1;
+	CHECK_POSIX_DO( pthread_cond_init(&new->cond_pull, NULL), { ret = __ret__; goto error; } );
+	cond_pull_initialized = 1;
+	CHECK_POSIX_DO( pthread_cond_init(&new->cond_push, NULL), { ret = __ret__; goto error; } );
 	new->max = max;
 
 	fd_list_init(&new->list, NULL);
@@ -115,12 +120,26 @@ int fd_fifo_new ( struct fifo ** queue, int max )
 	/* We're done */
 	*queue = new;
 	return 0;
+
+error:
+	if (cond_pull_initialized)
+		CHECK_POSIX_DO( pthread_cond_destroy(&new->cond_pull), /* continue */ );
+	if (mutex_initialized)
+		CHECK_POSIX_DO( pthread_mutex_destroy(&new->mtx), /* continue */ );
+	free(new);
+	return ret;
 }
 
 int fd_fifo_set_max (struct fifo * queue, int max)
 {
-    queue->max = max;
-    return 0;
+	int ret;
+	CHECK_PARAMS(CHECK_FIFO(queue) && max >= 0);
+	CHECK_POSIX(pthread_mutex_lock(&queue->mtx));
+	queue->max = max;
+	ret = pthread_cond_broadcast(&queue->cond_push);
+	CHECK_POSIX(pthread_mutex_unlock(&queue->mtx));
+	CHECK_POSIX(ret);
+	return 0;
 }
 
 
@@ -203,7 +222,10 @@ int fd_fifo_del ( struct fifo  ** queue )
 		usleep(1000);
 
 		CHECK_POSIX(  pthread_mutex_lock( &q->mtx )  );
-		ASSERT( ++loops < 200 ); /* detect infinite loops */
+#ifndef NDEBUG
+		++loops;
+		ASSERT( loops < 200 ); /* detect infinite loops */
+#endif
 	}
 
 	/* sanity check */
@@ -359,10 +381,15 @@ int fd_fifo_setthrhd ( struct fifo * queue, void * data, uint16_t high, void (*h
 	TRACE_ENTRY( "%p %p %hu %p %hu %p", queue, data, high, h_cb, low, l_cb );
 
 	/* Check the parameters */
-	CHECK_PARAMS( CHECK_FIFO( queue ) && (high > low) && (queue->data == NULL) );
+	CHECK_PARAMS( CHECK_FIFO( queue ) && (high > low) );
 
 	/* lock the queue */
 	CHECK_POSIX(  pthread_mutex_lock( &queue->mtx )  );
+
+	if (queue->data != NULL) {
+		CHECK_POSIX_DO( pthread_mutex_unlock( &queue->mtx ), );
+		return EINVAL;
+	}
 
 	/* Save the values */
 	queue->high = high;
@@ -409,8 +436,8 @@ int fd_fifo_post_internal ( struct fifo * queue, void ** item, int skip_max )
 	/* lock the queue */
 	CHECK_POSIX(  pthread_mutex_lock( &queue->mtx )  );
 
-	if ((!skip_max) && (queue->max)) {
-		while (queue->count >= queue->max) {
+	if (!skip_max) {
+		while (queue->max && queue->count >= queue->max) {
 			int ret = 0;
 
 			/* We have to wait for an item to be pulled */
@@ -432,6 +459,11 @@ int fd_fifo_post_internal ( struct fifo * queue, void ** item, int skip_max )
 			pthread_mutex_unlock( &queue->mtx );
 			return ENOMEM;
 		} );
+	CHECK_SYS_DO( clock_gettime(CLOCK_REALTIME, &queued_on), {
+			free(new);
+			CHECK_POSIX_DO( pthread_mutex_unlock(&queue->mtx), );
+			return __ret__;
+		} );
 
 	fd_list_init(&new->item, *item);
 	*item = NULL;
@@ -452,7 +484,6 @@ int fd_fifo_post_internal ( struct fifo * queue, void ** item, int skip_max )
 	/* update queue timing info "blocking time" */
 	{
 		long long blocked_ns;
-		CHECK_SYS(  clock_gettime(CLOCK_REALTIME, &queued_on)  );
 		blocked_ns = (queued_on.tv_sec - posted_on.tv_sec) * 1000000000;
 		blocked_ns += (queued_on.tv_nsec - posted_on.tv_nsec);
 		blocked_ns += queue->blocking_time.tv_nsec;

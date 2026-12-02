@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2020, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -34,6 +34,11 @@
 *********************************************************************************************************/
 
 #include "tests.h"
+#include "../libfdcore/cnxctx.h"
+#ifdef ENABLE_DTLS_SCTP
+#include <gnutls/dtls.h>
+#include <netinet/sctp.h>
+#endif
 
 #ifndef TEST_PORT
 #define TEST_PORT	3868
@@ -652,6 +657,8 @@ static struct fd_list eps = FD_LIST_INITIALIZER(eps);
 struct connect_flags {
 	int	proto;
 	int	expect_failure; /* 0 or 1 */
+	int	dtls;
+	uint16_t port;
 };
 
 /* Client's side of the connection established from a separate thread */
@@ -667,14 +674,14 @@ static void * connect_thr(void * arg)
 		case IPPROTO_TCP:
 			{
 				struct fd_endpoint * ep = (struct fd_endpoint *)(eps.next);
-				cnx = fd_cnx_cli_connect_tcp( &ep->sa, sSAlen(&ep->ss) );
+				cnx = fd_cnx_cli_connect_tcp( &ep->sa, sSAlen(&ep->ss), NULL );
 				CHECK( 1, (cnx ? 1 : 0) ^ cf->expect_failure );
 			}
 			break;
 #ifndef DISABLE_SCTP
 		case IPPROTO_SCTP:
 			{
-				cnx = fd_cnx_cli_connect_sctp(0, TEST_PORT, &eps, NULL);
+				cnx = fd_cnx_cli_connect_sctp(0, cf->port ?: TEST_PORT, &eps, NULL, cf->dtls, 0);
 				CHECK( 1, (cnx ? 1 : 0) ^ cf->expect_failure );
 			}
 			break;
@@ -685,6 +692,134 @@ static void * connect_thr(void * arg)
 	
 	/* exit */
 	return cnx;
+}
+
+struct blocked_peer_send {
+	struct fd_peer *peer;
+	struct msg *msg;
+	int ret;
+};
+
+static void *blocked_peer_send_thr(void *arg)
+{
+	struct blocked_peer_send *send = arg;
+	send->ret = fd_out_send(&send->msg, NULL, send->peer, 0);
+	return NULL;
+}
+
+static struct msg *peer_test_answer(const uint8_t *buffer, size_t length)
+{
+	struct msg *msg = NULL;
+	struct msg_hdr *hdr;
+	uint8_t *copy = malloc(length);
+	CHECK(1, copy != NULL);
+	memcpy(copy, buffer, length);
+	CHECK(0, fd_msg_parse_buffer(&copy, length, &msg));
+	CHECK(0, fd_msg_hdr(msg, &hdr));
+	hdr->msg_flags &= ~CMD_FLAG_REQUEST;
+	hdr->msg_flags |= CMD_FLAG_PROXIABLE;
+	return msg;
+}
+
+static void test_blocked_peer_senders(struct cnxctx *client, struct cnxctx *server,
+				      const uint8_t *buffer, size_t length, int state)
+{
+	struct fd_peer *peer = NULL;
+	struct blocked_peer_send send[3];
+	pthread_t threads[3];
+	struct timespec deadline, now, pause = { 0, 10000000 };
+	char *dump = NULL, *thread_stats;
+	uint8_t *expected = NULL;
+	size_t dump_len = 0, expected_length = 0;
+	int i, pulling, blocked, limit;
+
+	CHECK(0, fd_peer_alloc(&peer));
+	peer->p_hdr.info.pi_diamid = strdup("blocked.example");
+	CHECK(1, peer->p_hdr.info.pi_diamid != NULL);
+	peer->p_cnxctx = client;
+	peer->p_state = STATE_OPEN;
+	if (state != STATE_CLOSING_GRACE) {
+		CHECK(1, fd_g_outgoing == NULL);
+		CHECK(0, fd_fifo_new(&fd_g_outgoing, 0));
+	} else {
+		struct msg *msg = peer_test_answer(buffer, length);
+		CHECK(0, fd_msg_bufferize(msg, &expected, &expected_length));
+		CHECK(0, fd_msg_free(msg));
+	}
+	for (i = 0; i < 5; i++) {
+		struct msg *msg = peer_test_answer(buffer, length);
+		CHECK(0, fd_work_post_msg(peer->p_tosend, &msg));
+	}
+	for (i = 0; i < 3; i++) {
+		send[i].peer = peer;
+		send[i].msg = peer_test_answer(buffer, length);
+		send[i].ret = -1;
+		CHECK(0, pthread_create(&threads[i], NULL, blocked_peer_send_thr, &send[i]));
+	}
+	CHECK(0, clock_gettime(CLOCK_MONOTONIC, &deadline));
+	deadline.tv_sec += 5;
+	do {
+		CHECK(1, fd_fifo_dump(&dump, &dump_len, NULL, NULL, peer->p_tosend, NULL) != NULL);
+		thread_stats = strstr(dump, "threads:");
+		CHECK(1, thread_stats != NULL);
+		CHECK(2, sscanf(thread_stats, "threads:%d,%d", &pulling, &blocked));
+		if (blocked == 3)
+			break;
+		CHECK(0, clock_gettime(CLOCK_MONOTONIC, &now));
+		CHECK(1, TS_IS_INFERIOR(&now, &deadline));
+		nanosleep(&pause, NULL);
+	} while (1);
+	free(dump);
+
+	if (state == STATE_ZOMBIE) {
+		/* Model the state after cancellation of the peer state machine. */
+		CHECK(0, pthread_mutex_lock(&peer->p_state_mtx));
+		peer->p_state = STATE_ZOMBIE;
+		peer->p_cnxctx = NULL;
+		CHECK(0, pthread_mutex_unlock(&peer->p_state_mtx));
+		fd_psm_abord(peer);
+	} else {
+		CHECK(0, fd_psm_change_state(peer, state));
+	}
+	for (i = 0; i < 3; i++) {
+		CHECK(0, pthread_join(threads[i], NULL));
+		CHECK(0, send[i].ret);
+		CHECK(1, send[i].msg == NULL);
+	}
+	if (state == STATE_CLOSING_GRACE) {
+		CHECK(0, fd_out_drain(peer));
+		for (i = 0; i < 8; i++) {
+			uint8_t *received;
+			size_t received_length;
+			CHECK(0, clock_gettime(CLOCK_REALTIME, &deadline));
+			deadline.tv_sec += 5;
+			CHECK(0, fd_cnx_receive(server, &deadline, &received, &received_length));
+			CHECK(expected_length, received_length);
+			CHECK(0, memcmp(expected, received, received_length));
+			free(received);
+		}
+		free(expected);
+	} else {
+		for (i = 0; i < 8; i++) {
+			struct msg *msg;
+			CHECK(0, fd_fifo_tryget(fd_g_outgoing, &msg));
+			fd_work_done(NULL);
+			CHECK(0, fd_msg_free(msg));
+		}
+		CHECK(0, fd_fifo_length(fd_g_outgoing));
+		CHECK(0, fd_fifo_del(&fd_g_outgoing));
+	}
+	CHECK(0, fd_fifo_length(peer->p_tosend));
+	CHECK(0, fd_fifo_getstats(peer->p_tosend, NULL, &limit, NULL, NULL, NULL, NULL, NULL));
+	CHECK(0, limit);
+	if (state == STATE_SUSPECT) {
+		CHECK(0, fd_psm_change_state(peer, STATE_OPEN));
+		CHECK(0, fd_fifo_getstats(peer->p_tosend, NULL, &limit, NULL, NULL, NULL, NULL, NULL));
+		CHECK(5, limit);
+		CHECK(0, fd_psm_change_state(peer, STATE_SUSPECT));
+	}
+	peer->p_cnxctx = NULL;
+	CHECK(0, fd_peer_free(&peer));
 }
 
 /* Parameters to the handshake thread */
@@ -704,6 +839,67 @@ static void * handshake_thr(void * arg)
 	return NULL;
 }
 
+static struct fd_peer *test_discovery_incoming(struct cnxctx *client, struct cnxctx *server)
+{
+	struct fd_peer *peer = NULL;
+	struct cnxctx *incoming = client;
+	struct msg *cer, *cea;
+	struct dict_object *model;
+	struct avp *avp;
+	struct avp_hdr *hdr;
+	union avp_value value;
+	unsigned char *buffer;
+	size_t length;
+	const char *names[] = { "Origin-Host", "Origin-Realm", "Auth-Application-Id" };
+	const char *values[] = { "server.test", "other.test" };
+	size_t i;
+	CHECK(0, fd_msg_init());
+	CHECK(0, fd_peer_alloc(&peer));
+	CHECK(0, fd_fifo_new(&peer->p_events, 0));
+	peer->p_hdr.info.pi_diamid = strdup("server.test");
+	peer->p_hdr.info.pi_diamidlen = strlen("server.test");
+	peer->p_discovery_realm = strdup("server.test");
+	peer->p_discovery = calloc(1, sizeof(*peer->p_discovery));
+	CHECK(1, peer->p_discovery != NULL);
+	peer->p_discovery->protocol = FD_DISC_DNS_TLS_TCP;
+	strcpy(peer->p_discovery->target, "server.test");
+	peer->p_discovery_app = 777;
+	CHECK(0, clock_gettime(CLOCK_REALTIME, &peer->p_discovery_deadline));
+	peer->p_discovery_deadline.tv_sec += 60;
+	peer->p_state = STATE_WAITCNXACK;
+	CHECK(0, fd_msg_new(fd_dict_cmd_CER, 0, &cer));
+	for (i = 0; i < 3; i++) {
+		CHECK(0, fd_dict_search(fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, names[i], &model, ENOENT));
+		CHECK(0, fd_msg_avp_new(model, 0, &avp));
+		memset(&value, 0, sizeof(value));
+		if (i < 2) {
+			value.os.data = (os0_t)values[i];
+			value.os.len = strlen(values[i]);
+		} else {
+			value.u32 = 777;
+		}
+		CHECK(0, fd_msg_avp_setvalue(avp, &value));
+		CHECK(0, fd_msg_avp_add(cer, MSG_BRW_LAST_CHILD, avp));
+	}
+	CHECK(0, fd_p_ce_handle_newCER(&cer, peer, &incoming, 1));
+	CHECK(STATE_WAITCNXACK_ELEC, fd_peer_getstate(peer));
+	CHECK(0, fd_p_ce_process_receiver(peer));
+	CHECK(STATE_OPEN, fd_peer_getstate(peer));
+	CHECK(0, strcmp("other.test", peer->p_hdr.info.runtime.pir_realm));
+	CHECK(0, fd_cnx_receive(server, NULL, &buffer, &length));
+	CHECK(0, fd_msg_parse_buffer(&buffer, length, &cea));
+	CHECK(0, fd_msg_parse_dict(cea, fd_g_config->cnf_dict, NULL));
+	CHECK(0, fd_dict_search(fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "Result-Code", &model, ENOENT));
+	CHECK(0, fd_msg_search_avp(cea, model, &avp));
+	CHECK(0, fd_msg_avp_hdr(avp, &hdr));
+	CHECK(ER_DIAMETER_SUCCESS, hdr->avp_value->u32);
+	CHECK(0, fd_msg_free(cea));
+	CHECK(0, fd_psm_change_state(peer, STATE_CLOSED));
+	fd_p_ce_clear_cnx(peer, &incoming);
+	CHECK(1, incoming == client);
+	return peer;
+}
+
 /* Terminate the client's connection side */
 static void * destroy_thr(void * arg)
 {
@@ -711,6 +907,326 @@ static void * destroy_thr(void * arg)
 	fd_log_threadname ( "testcnx:destroy" );
 	fd_cnx_destroy(cnx);
 	return NULL;
+}
+
+static void * tls_close_thr(void * arg)
+{
+	struct cnxctx * cnx = arg;
+	struct timespec timeout;
+	unsigned char * buf;
+	size_t len;
+	int ret;
+
+	CHECK_GNUTLS_DO( ret = gnutls_bye(cnx->cc_tls_para.session, GNUTLS_SHUT_WR), );
+	CHECK( GNUTLS_E_SUCCESS, ret );
+#ifndef DISABLE_SCTP
+	if (cnx->cc_sctp_para.pairs > 1)
+		fd_sctp3436_bye(cnx);
+#endif /* DISABLE_SCTP */
+	CHECK( 0, clock_gettime(CLOCK_REALTIME, &timeout) );
+	timeout.tv_sec += 5;
+	CHECK( ENOTCONN, fd_cnx_receive(cnx, &timeout, &buf, &len) );
+	/* Only gnutls_record_recv returning zero sets EOF; a transport error cannot satisfy this check. */
+	CHECK( CC_STATUS_EOF, fd_cnx_teststate(cnx, CC_STATUS_EOF) );
+	fd_cnx_destroy(cnx);
+	return NULL;
+}
+
+struct tls_send_flags {
+	struct cnxctx * cnx;
+	uint8_t * msg;
+	size_t msg_sz;
+};
+
+static void * tls_send_thr(void * arg)
+{
+	struct tls_send_flags * flags = arg;
+	struct timespec start, now;
+	struct timespec pause = { 0, 1000000 };
+
+	CHECK( 0, clock_gettime(CLOCK_MONOTONIC, &start) );
+	do {
+		if (fd_cnx_send(flags->cnx, flags->msg, flags->msg_sz) != 0)
+			break;
+		CHECK( 0, nanosleep(&pause, NULL) );
+		CHECK( 0, clock_gettime(CLOCK_MONOTONIC, &now) );
+	} while ((now.tv_sec - start.tv_sec) * 1000000000LL + now.tv_nsec - start.tv_nsec < 3000000000LL);
+	return NULL;
+}
+
+enum tls_shutdown_mode {
+	TLS_CLIENT_FIRST,
+	TLS_SERVER_FIRST,
+	TLS_FATAL_RECEIVE
+};
+
+#ifdef ENABLE_DTLS_SCTP
+static int sctp_auth_available(void)
+{
+	struct sctp_assoc_value auth;
+	socklen_t length = sizeof(auth);
+	int sock, ret, error;
+
+	sock = socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP);
+	if (sock < 0) {
+		if (errno == EPROTONOSUPPORT || errno == EAFNOSUPPORT || errno == ESOCKTNOSUPPORT)
+			return 0;
+		LOG_E("Cannot create SCTP socket to check SCTP-AUTH: %s", strerror(errno));
+		return -1;
+	}
+	memset(&auth, 0, sizeof(auth));
+	ret = getsockopt(sock, IPPROTO_SCTP, SCTP_AUTH_SUPPORTED, &auth, &length);
+	error = errno;
+	close(sock);
+	if (ret < 0) {
+		if (error == ENOPROTOOPT || error == EOPNOTSUPP)
+			return 0;
+		LOG_E("Cannot check SCTP-AUTH: %s", strerror(error));
+		return -1;
+	}
+	if (length != sizeof(auth)) {
+		LOG_E("Invalid SCTP-AUTH status length.");
+		return -1;
+	}
+	return auth.assoc_value != 0;
+}
+
+enum dtls_test_mode {
+	DTLS_SERVER_FIRST,
+	DTLS_CERTIFICATE_REJECTED,
+	DTLS_AUTH_UNSUPPORTED,
+	DTLS_CLIENT_FIRST,
+	DTLS_FATAL_RECEIVE,
+	DTLS_ACK_SHUTDOWN
+};
+
+static void *dtls_send_close_thr(void *arg)
+{
+	struct tls_send_flags *flags = arg;
+	int i;
+
+	for (i = 0; i < 512; i++)
+		CHECK(0, fd_cnx_send(flags->cnx, flags->msg, flags->msg_sz));
+	fd_cnx_destroy(flags->cnx);
+	return NULL;
+}
+
+static void test_dtls_backend(gnutls_datum_t *ca, gnutls_datum_t *cert, gnutls_datum_t *key,
+			      uint8_t *message, size_t message_length, enum dtls_test_mode mode)
+{
+	struct cnxctx *listener, *client, *server;
+	struct connect_flags cf;
+	struct handshake_flags hf;
+	struct tls_send_flags sf;
+	pthread_t thread;
+	struct timespec deadline;
+	struct timespec start, end;
+	uint8_t *received, *large;
+	size_t length, limit;
+	int i, ret;
+
+	listener = fd_cnx_serv_sctp(TEST_PORT + 1, &eps, mode != DTLS_AUTH_UNSUPPORTED);
+	CHECK(1, listener != NULL);
+	CHECK(0, fd_cnx_serv_listen(listener));
+	memset(&cf, 0, sizeof(cf));
+	cf.proto = IPPROTO_SCTP;
+	cf.dtls = 1;
+	cf.port = TEST_PORT + 1;
+	CHECK(0, pthread_create(&thread, NULL, connect_thr, &cf));
+	server = fd_cnx_serv_accept(listener);
+	CHECK(1, server != NULL);
+	CHECK(0, pthread_join(thread, (void *)&client));
+
+	memset(&hf, 0, sizeof(hf));
+	hf.cnx = client;
+	CHECK(GNUTLS_E_SUCCESS, gnutls_certificate_allocate_credentials(&hf.creds));
+	CHECK(1, gnutls_certificate_set_x509_trust_mem(hf.creds, ca, GNUTLS_X509_FMT_PEM));
+	CHECK(GNUTLS_E_SUCCESS, gnutls_certificate_set_x509_key_mem(hf.creds, cert, key, GNUTLS_X509_FMT_PEM));
+	gnutls_certificate_set_verify_function(hf.creds, fd_tls_verify_credentials_2);
+	fd_cnx_sethostname(client, mode == DTLS_CERTIFICATE_REJECTED ? "nomatch.test" : "server.test");
+	fd_cnx_sethostname(server, "client.test");
+	if (mode == DTLS_AUTH_UNSUPPORTED) {
+		CHECK(ENOTSUP, fd_cnx_handshake(client, GNUTLS_CLIENT, ALGO_HANDSHAKE_DEFAULT, NULL, hf.creds));
+		CHECK(0, fd_cnx_teststate(client, CC_STATUS_DTLS_ESTABLISHED));
+		fd_cnx_destroy(client);
+		fd_cnx_destroy(server);
+		fd_cnx_destroy(listener);
+		gnutls_certificate_free_credentials(hf.creds);
+		return;
+	}
+	CHECK(0, clock_gettime(CLOCK_MONOTONIC, &start));
+	CHECK(0, pthread_create(&thread, NULL, handshake_thr, &hf));
+	ret = fd_cnx_handshake(server, GNUTLS_SERVER, ALGO_HANDSHAKE_DEFAULT, NULL, NULL);
+	CHECK(0, pthread_join(thread, NULL));
+	if (mode == DTLS_CERTIFICATE_REJECTED) {
+		CHECK(0, clock_gettime(CLOCK_MONOTONIC, &end));
+		CHECK(1, (end.tv_sec - start.tv_sec) * 1000 +
+		      (end.tv_nsec - start.tv_nsec) / 1000000 < 33000);
+		CHECK(1, ret != 0);
+		CHECK(1, hf.ret != 0);
+		fd_cnx_destroy(client);
+		fd_cnx_destroy(server);
+		fd_cnx_destroy(listener);
+		gnutls_certificate_free_credentials(hf.creds);
+		return;
+	}
+	CHECK(0, ret);
+	CHECK(0, hf.ret);
+	CHECK(0, fd_cnx_unordered_delivery(client, 1));
+	CHECK(0, fd_cnx_unordered_delivery(server, 1));
+
+	if (mode == DTLS_ACK_SHUTDOWN) {
+		CHECK(0, fd_cnx_send(client, message, message_length));
+		CHECK(0, pthread_create(&thread, NULL, destroy_thr, client));
+		CHECK(0, clock_gettime(CLOCK_REALTIME, &deadline));
+		deadline.tv_sec += 10;
+		CHECK(0, fd_cnx_receive(server, &deadline, &received, &length));
+		CHECK(message_length, length);
+		CHECK(0, memcmp(message, received, length));
+		free(received);
+		CHECK(0, pthread_join(thread, NULL));
+		fd_cnx_destroy(server);
+		fd_cnx_destroy(listener);
+		gnutls_certificate_free_credentials(hf.creds);
+		return;
+	}
+
+	limit = gnutls_dtls_get_data_mtu(client->cc_tls_para.session);
+	length = limit & ~(size_t)3;
+	large = calloc(1, limit + 4);
+	CHECK(1, large != NULL);
+	memcpy(large, message, message_length);
+	large[1] = (length >> 16) & 0xff;
+	large[2] = (length >> 8) & 0xff;
+	large[3] = length & 0xff;
+	CHECK(0, fd_cnx_send(client, large, length));
+	CHECK(0, clock_gettime(CLOCK_REALTIME, &deadline));
+	deadline.tv_sec += 5;
+	CHECK(0, fd_cnx_receive(server, &deadline, &received, &length));
+	CHECK(limit & ~(size_t)3, length);
+	CHECK(0, memcmp(large, received, length));
+	free(received);
+	CHECK(EMSGSIZE, fd_cnx_send(client, large, limit + 1));
+	free(large);
+	CHECK(0, fd_cnx_send(client, message, message_length));
+	CHECK(0, fd_cnx_receive(server, &deadline, &received, &length));
+	CHECK(message_length, length);
+	free(received);
+
+	if (mode == DTLS_FATAL_RECEIVE) {
+		uint8_t *invalid = malloc(message_length);
+		CHECK(1, invalid != NULL);
+		memcpy(invalid, message, message_length);
+		invalid[0] = DIAMETER_VERSION + 1;
+		CHECK(0, fd_cnx_send(client, invalid, message_length));
+		free(invalid);
+		CHECK(ENOTCONN, fd_cnx_receive(server, &deadline, &received, &length));
+		CHECK(0, fd_cnx_teststate(server, CC_STATUS_EOF));
+		fd_cnx_destroy(server);
+		CHECK(ENOTCONN, fd_cnx_receive(client, &deadline, &received, &length));
+		CHECK(0, fd_cnx_teststate(client, CC_STATUS_EOF));
+		fd_cnx_destroy(client);
+		fd_cnx_destroy(listener);
+		gnutls_certificate_free_credentials(hf.creds);
+		return;
+	}
+	if (mode == DTLS_CLIENT_FIRST) {
+		struct cnxctx *swap = server;
+		server = client;
+		client = swap;
+	}
+	sf.cnx = server;
+	sf.msg = message;
+	sf.msg_sz = message_length;
+	CHECK(0, pthread_create(&thread, NULL, dtls_send_close_thr, &sf));
+	for (i = 0; i < 512; i++) {
+		CHECK(0, clock_gettime(CLOCK_REALTIME, &deadline));
+		deadline.tv_sec += 5;
+		CHECK(0, fd_cnx_receive(client, &deadline, &received, &length));
+		CHECK(message_length, length);
+		CHECK(0, memcmp(message, received, length));
+		free(received);
+	}
+	CHECK(ENOTCONN, fd_cnx_receive(client, &deadline, &received, &length));
+	CHECK(CC_STATUS_EOF, fd_cnx_teststate(client, CC_STATUS_EOF));
+	fd_cnx_destroy(client);
+	CHECK(0, pthread_join(thread, NULL));
+	fd_cnx_destroy(listener);
+	gnutls_certificate_free_credentials(hf.creds);
+}
+#endif
+
+static void test_tls_shutdown(struct cnxctx * lst, int proto, int algo, enum tls_shutdown_mode mode, gnutls_datum_t * ca,
+						gnutls_datum_t * cert, gnutls_datum_t * priv, uint8_t * msg, size_t msg_sz)
+{
+	struct connect_flags cf;
+	struct handshake_flags hf;
+	struct cnxctx * server_side;
+	struct cnxctx * client_side;
+	pthread_t thr;
+	uint8_t * rcv_buf;
+	size_t 	  rcv_sz;
+	int ret;
+
+	memset(&cf, 0, sizeof(cf));
+	cf.proto = proto;
+	memset(&hf, 0, sizeof(hf));
+	hf.algo = algo;
+
+	CHECK_GNUTLS_DO( ret = gnutls_certificate_allocate_credentials (&hf.creds), );
+	CHECK( GNUTLS_E_SUCCESS, ret );
+	CHECK_GNUTLS_DO( ret = gnutls_certificate_set_x509_trust_mem( hf.creds, ca, GNUTLS_X509_FMT_PEM), );
+	CHECK( 1, ret );
+	CHECK_GNUTLS_DO( ret = gnutls_certificate_set_x509_key_mem( hf.creds, cert, priv, GNUTLS_X509_FMT_PEM), );
+	CHECK( GNUTLS_E_SUCCESS, ret );
+
+	CHECK( 0, pthread_create(&thr, NULL, connect_thr, &cf) );
+	server_side = fd_cnx_serv_accept(lst);
+	CHECK( 1, server_side ? 1 : 0 );
+	CHECK( 0, pthread_join( thr, (void *)&client_side ) );
+	CHECK( 1, client_side ? 1 : 0 );
+	hf.cnx = client_side;
+
+	CHECK( 0, pthread_create(&thr, NULL, handshake_thr, &hf) );
+	CHECK( 0, fd_cnx_handshake(server_side, GNUTLS_SERVER, algo, NULL, NULL) );
+	CHECK( 0, pthread_join(thr, NULL) );
+	CHECK( 0, hf.ret );
+
+	CHECK( 0, fd_cnx_send(client_side, msg, msg_sz));
+	CHECK( 0, fd_cnx_receive(server_side, NULL, &rcv_buf, &rcv_sz));
+	CHECK( msg_sz, rcv_sz );
+	free(rcv_buf);
+
+	/* Fatal send-side failure must not wait for an idle receive timeout. */
+	if (mode == TLS_FATAL_RECEIVE) {
+		struct tls_send_flags flags = { client_side, msg, msg_sz };
+		struct timespec start, end;
+
+		CHECK( 0, pthread_create(&thr, NULL, tls_send_thr, &flags) );
+		CHECK( 0, fd_cnx_receive(server_side, NULL, &rcv_buf, &rcv_sz) );
+		free(rcv_buf);
+		fd_cnx_markerror(server_side);
+		CHECK( 0, clock_gettime(CLOCK_MONOTONIC, &start) );
+		fd_cnx_destroy(server_side);
+		CHECK( 0, clock_gettime(CLOCK_MONOTONIC, &end) );
+		CHECK( 1, (end.tv_sec - start.tv_sec) * 1000000000LL + end.tv_nsec - start.tv_nsec < 1000000000LL );
+		CHECK( 0, pthread_join(thr, NULL) );
+		fd_cnx_destroy(client_side);
+	} else if (mode == TLS_SERVER_FIRST) {
+		CHECK( 0, pthread_create(&thr, NULL, tls_close_thr, server_side) );
+		CHECK( ENOTCONN, fd_cnx_receive(client_side, NULL, &rcv_buf, &rcv_sz));
+		fd_cnx_destroy(client_side);
+	} else {
+		CHECK( 0, pthread_create(&thr, NULL, tls_close_thr, client_side) );
+		CHECK( ENOTCONN, fd_cnx_receive(server_side, NULL, &rcv_buf, &rcv_sz));
+		fd_cnx_destroy(server_side);
+	}
+	if (mode != TLS_FATAL_RECEIVE)
+		CHECK( 0, pthread_join(thr, NULL) );
+
+	gnutls_certificate_free_keys(hf.creds);
+	gnutls_certificate_free_cas(hf.creds);
+	gnutls_certificate_free_credentials(hf.creds);
 }
 	
 /* Main test routine */
@@ -744,9 +1260,29 @@ int main(int argc, char *argv[])
 	size_t 	  cer_sz;
 	uint8_t * rcv_buf;
 	size_t 	  rcv_sz;
+#ifdef ENABLE_DTLS_SCTP
+	int sctp_auth = 0;
+#endif
 	
 	/* First, initialize the daemon modules */
 	INIT_FD();
+
+#ifdef ENABLE_DTLS_SCTP
+	if (test_parameter != 2) {
+		sctp_auth = sctp_auth_available();
+		CHECK(1, sctp_auth >= 0);
+		if (!sctp_auth) {
+			LOG_N("SKIP: SCTP-AUTH is unavailable (net.sctp.auth_enable=1 required).");
+			if (test_parameter == 1) {
+				(void)fd_core_shutdown();
+				(void)fd_core_wait_shutdown_complete();
+				(void)fd_thr_term(&signal_thr);
+				free(tbuf);
+				return 77;
+			}
+		}
+	}
+#endif
 	
 	/* Restrain the # of streams */
 	fd_g_config->cnf_sctp_str = NB_STREAMS;
@@ -768,6 +1304,7 @@ int main(int argc, char *argv[])
 
 		CHECK_GNUTLS_DO( ret = gnutls_x509_trust_list_add_cas (fd_g_config->cnf_sec_data.trustlist, calist, cacount, 0), );
 		CHECK( 1, ret );
+		gnutls_free(calist);
 	}
 		
 	/* Use certificate verification during the handshake */
@@ -819,7 +1356,7 @@ int main(int argc, char *argv[])
 
 #ifndef DISABLE_SCTP
 		/* SCTP server */
-		listener_sctp = fd_cnx_serv_sctp(TEST_PORT, &eps);
+		listener_sctp = fd_cnx_serv_sctp(TEST_PORT, &eps, 0);
 		CHECK( 1, listener_sctp ? 1 : 0 );
 		
 		/* Accept incoming clients */
@@ -862,6 +1399,18 @@ int main(int argc, char *argv[])
 		CHECK( 0, fd_msg_bufferize( cer, &cer_buf, &cer_sz ) );
 		CHECK( 0, fd_msg_free(cer) );
 	}
+
+#ifdef ENABLE_DTLS_SCTP
+	if (test_parameter == 1) {
+		for (i = DTLS_SERVER_FIRST; i <= DTLS_FATAL_RECEIVE; i++)
+			test_dtls_backend(&ca, &client_cert, &client_priv, cer_buf, cer_sz, i);
+		goto done_tests;
+	}
+	if (test_parameter == 3) {
+		test_dtls_backend(&ca, &client_cert, &client_priv, cer_buf, cer_sz, DTLS_ACK_SHUTDOWN);
+		goto done_tests;
+	}
+#endif
 	
 	/* Simple TCP client / server test (no TLS) */
 	{
@@ -896,6 +1445,51 @@ int main(int argc, char *argv[])
 		CHECK( cer_sz, rcv_sz );
 		CHECK( 0, memcmp( rcv_buf, cer_buf, cer_sz ) );
 		free(rcv_buf);
+
+		CHECK(0, fd_cnx_start_clear(server_side, 1));
+		test_blocked_peer_senders(client_side, server_side, cer_buf, cer_sz, STATE_SUSPECT);
+		test_blocked_peer_senders(client_side, server_side, cer_buf, cer_sz, STATE_CLOSING_GRACE);
+		test_blocked_peer_senders(client_side, server_side, cer_buf, cer_sz, STATE_ZOMBIE);
+
+		/* A peer entering grace must send messages already in its output queue. */
+		{
+			struct fd_peer *peer = NULL;
+			struct msg *queued = NULL;
+			struct msg_hdr *hdr;
+			unsigned char *input, *expected;
+			size_t expected_sz;
+			struct timespec deadline;
+
+			CHECK(0, fd_peer_alloc(&peer));
+			peer->p_hdr.info.pi_diamid = strdup("grace.example");
+			CHECK(1, peer->p_hdr.info.pi_diamid != NULL);
+			peer->p_cnxctx = client_side;
+			peer->p_state = STATE_OPEN;
+			input = malloc(cer_sz);
+			CHECK(1, input != NULL);
+			memcpy(input, cer_buf, cer_sz);
+			CHECK(0, fd_msg_parse_buffer(&input, cer_sz, &queued));
+			CHECK(0, fd_msg_hdr(queued, &hdr));
+			hdr->msg_flags &= ~CMD_FLAG_REQUEST;
+			CHECK(0, fd_msg_bufferize(queued, &expected, &expected_sz));
+			CHECK(0, fd_work_post_msg(peer->p_tosend, &queued));
+			CHECK(0, fd_psm_change_state(peer, STATE_CLOSING_GRACE));
+			CHECK(0, clock_gettime(CLOCK_REALTIME, &deadline));
+			deadline.tv_sec += 5;
+			CHECK(0, fd_cnx_receive(server_side, &deadline, &rcv_buf, &rcv_sz));
+			CHECK(expected_sz, rcv_sz);
+			CHECK(0, memcmp(rcv_buf, expected, rcv_sz));
+			free(rcv_buf);
+			free(expected);
+
+			CHECK(0, fd_msg_new(NULL, 0, &queued));
+			peer->p_state = STATE_CLOSED;
+			CHECK(EPIPE, fd_out_send(&queued, NULL, peer, 1));
+			CHECK(1, queued != NULL);
+			CHECK(0, fd_msg_free(queued));
+			peer->p_cnxctx = NULL;
+			CHECK(0, fd_peer_free(&peer));
+		}
 		
 		/* Now close the connections */
 		fd_cnx_destroy(client_side);
@@ -956,6 +1550,7 @@ int main(int argc, char *argv[])
 	{
 		struct connect_flags cf;
 		struct handshake_flags hf;
+		struct fd_peer *receiver_peer;
 		
 		memset(&cf, 0, sizeof(cf));
 		cf.proto = IPPROTO_TCP;
@@ -1009,6 +1604,64 @@ int main(int argc, char *argv[])
 		CHECK( 0, pthread_join(thr, NULL) );
 		CHECK( 0, hf.ret );
 		
+		{
+			struct fd_disc_dns_candidate candidate;
+			time_t expiry;
+			memset(&candidate, 0, sizeof(candidate));
+			candidate.protocol = FD_DISC_DNS_TLS_TCP;
+			strcpy(candidate.target, "server.test.");
+			candidate.chain_count = 1;
+			strcpy(candidate.chain[0], "_diameters._tcp.server.test.");
+			CHECK(0, fd_cnx_verify_discovery(client_side, "server.test", "server.test", &candidate, &expiry));
+			CHECK(1, expiry > time(NULL));
+			{
+				struct fd_peer peer;
+				memset(&peer, 0, sizeof(peer));
+				peer.p_eyec = EYEC_PEER;
+				CHECK(0, pthread_mutex_init(&peer.p_state_mtx, NULL));
+				peer.p_discovery = &candidate;
+				peer.p_discovery_app = 777;
+				peer.p_hdr.info.pi_diamid = "server.test";
+				peer.p_discovery_realm = "server.test";
+				peer.p_hdr.info.runtime.pir_realm = "server.test";
+				peer.p_hdr.info.runtime.pir_realmlen = strlen("server.test");
+				fd_list_init(&peer.p_hdr.info.runtime.pir_apps, NULL);
+				CHECK(0, clock_gettime(CLOCK_REALTIME, &peer.p_discovery_deadline));
+				peer.p_discovery_deadline.tv_sec += 60;
+				CHECK(ENOTSUP, fd_peer_discovery_check(&peer, client_side));
+				CHECK(0, fd_app_merge(&peer.p_hdr.info.runtime.pir_apps, 777, 0, 1, 0));
+				CHECK(0, fd_peer_discovery_check(&peer, client_side));
+				peer.p_hdr.info.runtime.pir_realm = "other.test";
+				CHECK(0, fd_peer_discovery_check(&peer, client_side));
+				peer.p_hdr.info.config.pic_realm = "server.test";
+				CHECK(EACCES, fd_peer_discovery_check(&peer, client_side));
+				peer.p_hdr.info.runtime.pir_realm = NULL;
+				CHECK(EACCES, fd_peer_discovery_check(&peer, client_side));
+				peer.p_hdr.info.runtime.pir_realm = "server.test";
+				CHECK(0, fd_peer_discovery_check(&peer, client_side));
+				CHECK(0, fd_app_empty(&peer.p_hdr.info.runtime.pir_apps));
+				peer.p_hdr.info.runtime.pir_relay = 1;
+				CHECK(0, fd_peer_discovery_check(&peer, client_side));
+				peer.p_discovery_deadline.tv_sec = expiry + 100;
+				CHECK(0, fd_peer_discovery_check(&peer, client_side));
+				CHECK(expiry, peer.p_discovery_deadline.tv_sec);
+				peer.p_discovery_deadline.tv_sec = time(NULL) - 1;
+				CHECK(ETIMEDOUT, fd_peer_discovery_check(&peer, client_side));
+				CHECK(0, pthread_mutex_destroy(&peer.p_state_mtx));
+			}
+			CHECK(EACCES, fd_cnx_verify_discovery(client_side, "server.test", "other.test", &candidate, &expiry));
+			CHECK(EACCES, fd_cnx_verify_discovery(client_side, "other.test", "server.test", &candidate, &expiry));
+			strcpy(candidate.target, "other.test");
+			CHECK(EACCES, fd_cnx_verify_discovery(client_side, "server.test", "server.test", &candidate, &expiry));
+			strcpy(candidate.target, "server.test");
+			strcpy(candidate.chain[0], "_diameters._tcp.other.test");
+			CHECK(EACCES, fd_cnx_verify_discovery(client_side, "server.test", "server.test", &candidate, &expiry));
+			strcpy(candidate.chain[0], "_diameters.server.test");
+			CHECK(EACCES, fd_cnx_verify_discovery(client_side, "server.test", "server.test", &candidate, &expiry));
+			candidate.protocol = FD_DISC_DNS_DTLS_SCTP;
+			CHECK(1, fd_cnx_verify_discovery(client_side, "server.test", "server.test", &candidate, &expiry) != 0);
+		}
+
 		/* Send a few TLS protected message, and replies */
 		for (i = 0; i < 2 * NB_STREAMS; i++) {
 			CHECK( 0, fd_cnx_send(server_side, cer_buf, cer_sz));
@@ -1025,10 +1678,14 @@ int main(int argc, char *argv[])
 		}
 		
 		
+		receiver_peer = test_discovery_incoming(client_side, server_side);
+
 		/* Now close the connection */
 		CHECK( 0, pthread_create(&thr, NULL, destroy_thr, client_side) );
 		fd_cnx_destroy(server_side);
 		CHECK( 0, pthread_join(thr, NULL) );
+		CHECK(0, fd_psm_events_destroy(receiver_peer));
+		CHECK(0, fd_peer_free(&receiver_peer));
 		
 		/* Free the credentials */
 		gnutls_certificate_free_keys(hf.creds);
@@ -1324,6 +1981,22 @@ int main(int argc, char *argv[])
 	}
 #endif /* DISABLE_SCTP */
 	
+	/* TLS closed by one side only (either of them), TCP and SCTP (old TLS mechanism) */
+	for (i = TLS_CLIENT_FIRST; i <= TLS_SERVER_FIRST; i++) {
+		test_tls_shutdown(listener, IPPROTO_TCP, ALGO_HANDSHAKE_DEFAULT, i, &ca, &client_cert, &client_priv, cer_buf, cer_sz);
+#ifndef DISABLE_SCTP
+		test_tls_shutdown(listener_sctp, IPPROTO_SCTP, ALGO_HANDSHAKE_3436, i, &ca, &client_cert, &client_priv, cer_buf, cer_sz);
+#endif /* DISABLE_SCTP */
+	}
+	test_tls_shutdown(listener, IPPROTO_TCP, ALGO_HANDSHAKE_DEFAULT, TLS_FATAL_RECEIVE, &ca, &client_cert, &client_priv, cer_buf, cer_sz);
+
+#ifdef ENABLE_DTLS_SCTP
+	if (test_parameter != 2 && sctp_auth) {
+		for (i = DTLS_SERVER_FIRST; i <= DTLS_FATAL_RECEIVE; i++)
+			test_dtls_backend(&ca, &client_cert, &client_priv, cer_buf, cer_sz, i);
+	}
+#endif
+
 	/* Test with different number of streams between server and client */
 #ifndef DISABLE_SCTP
 	/* DTLS / SCTP style */
@@ -2106,6 +2779,9 @@ int main(int argc, char *argv[])
 #endif /* DISABLE_SCTP */
 	
 
+#ifdef ENABLE_DTLS_SCTP
+done_tests:
+#endif
 	/* Destroy the servers */
 	{
 		fd_cnx_destroy(listener);

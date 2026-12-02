@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -39,14 +39,14 @@
 
 /* For development only : */
 %debug 
-%error-verbose
+%define parse.error verbose
 
 /* The parser receives the configuration file filename as parameter */
 %parse-param {char * conffile}
 
 /* Keep track of location */
 %locations 
-%pure-parser
+%define api.pure
 
 %{
 #include "rt_default.h"
@@ -55,6 +55,7 @@
 /* Forward declaration */
 int yyparse(char * conffile);
 void rtd_confrestart(FILE *input_file);
+int rtd_conflex_destroy(void);
 
 static int rules_added = 0;
 
@@ -81,6 +82,7 @@ int rtd_conf_handle(char * conffile)
 	ret = yyparse(conffile);
 
 	fclose(rtd_confin);
+	CHECK_FCT(rtd_conflex_destroy());
 
 	if (ret != 0) {
 		TRACE_DEBUG (INFO, "rt_default: Unable to parse the configuration file.");

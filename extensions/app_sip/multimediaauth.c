@@ -73,7 +73,10 @@ int app_sip_MAR_cb( struct msg ** msg, struct avp * paramavp, struct session * s
 	qry = *msg;
 	CHECK_FCT( fd_msg_new_answer_from_req ( fd_g_config->cnf_dict, msg, 0 ) );
 	ans = *msg;
-	
+	CHECK_FCT( fd_msg_avp_new ( sip_dict.Auth_Application_Id, 0, &avp ) );
+	val.u32 = 6;
+	CHECK_FCT( fd_msg_avp_setvalue ( avp, &val ) );
+	CHECK_FCT( fd_msg_avp_add ( ans, MSG_BRW_LAST_CHILD, avp ) );
 
 
 	/* Add the appropriate command code & Auth-Application-Id 
@@ -136,7 +139,7 @@ int app_sip_MAR_cb( struct msg ** msg, struct avp * paramavp, struct session * s
 				not_found=1;
 				
 				//TODO TODO TODO TODO TODO TODO TODO: maybe doesn't work!!'
-				ret=get_password(avphdr->avp_value->os.data, avphdr->avp_value->os.len, (char *)&password);
+				ret=get_password(avphdr->avp_value->os.data, avphdr->avp_value->os.len, (char *)&password, sizeof(password));
 				
 				if(ret>1)
 				{
@@ -182,7 +185,9 @@ int app_sip_MAR_cb( struct msg ** msg, struct avp * paramavp, struct session * s
 				not_found=1;
 				while ((row = mysql_fetch_row(res)) != NULL)
 				{
-					if(strncmp((const char *)avphdr->avp_value->os.data,row[0],avphdr->avp_value->os.len)==0)
+					size_t rowlen = strlen(row[0]);
+					if(avphdr->avp_value->os.len == rowlen
+						&& memcmp(avphdr->avp_value->os.data,row[0],rowlen)==0)
 					{
 						not_found=0;
 						break;
@@ -190,12 +195,12 @@ int app_sip_MAR_cb( struct msg ** msg, struct avp * paramavp, struct session * s
 				}
 				mysql_free_result(res);
 				free(query);
-      				
+
 				if(not_found)
 				{
 					TRACE_DEBUG(FULL,"The user %s can't use this SIP-AOR!",username);
 					result="DIAMETER_ERROR_IDENTITIES_DONT_MATCH";
-					free(username);	
+					free(username);
 					goto out;
 				}
 				
@@ -232,7 +237,9 @@ int app_sip_MAR_cb( struct msg ** msg, struct avp * paramavp, struct session * s
 				not_found=1;
 				while ((row = mysql_fetch_row(res)) != NULL)
 				{
-					if(strncmp((const char *)avphdr->avp_value->os.data,row[0],avphdr->avp_value->os.len)==0)
+					size_t rowlen = strlen(row[0]);
+					if(avphdr->avp_value->os.len == rowlen
+						&& memcmp(avphdr->avp_value->os.data,row[0],rowlen)==0)
 					{
 						not_found=0;
 						break;

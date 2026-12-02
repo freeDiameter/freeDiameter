@@ -2,7 +2,7 @@
 * Software License Agreement (BSD License)                                                               *
 * Author: Sebastien Decugis <sdecugis@freediameter.net>							 *
 *													 *
-* Copyright (c) 2023, WIDE Project and NICT								 *
+* Copyright (c) 2026, WIDE Project and NICT								 *
 * All rights reserved.											 *
 * 													 *
 * Redistribution and use of this software in source and binary forms, with or without modification, are  *
@@ -245,7 +245,8 @@ nomatch:
 (?i:"Realm")		{ return REALM; }
 (?i:"Port")		{ return PORT; }
 (?i:"SecPort")		{ return SECPORT; }
-	/* (?i:"SctpSec3436")	{ return SEC3436; } */
+(?i:"SctpSec3436")	{ return SEC3436; }
+(?i:"SctpSecDTLS")	{ return SECDTLS; }
 (?i:"No_IPv6")		{ return NOIP6; }
 (?i:"No_IP")		{ return NOIP; }
 (?i:"No_TCP")		{ return NOTCP; }
@@ -260,6 +261,7 @@ nomatch:
 (?i:"OutgoingQueueLimit")	{ return QOUTLIMIT; }
 (?i:"LocalQueueLimit")	{ return QLOCALLIMIT; }
 (?i:"ListenOn")		{ return LISTENON; }
+(?i:"PrivateListenOn")	{ return PRIVATELISTENON; }
 (?i:"ThreadsPerServer")	{ return THRPERSRV; }
 (?i:"ProcessingPeersPattern")	{ return PROCESSINGPEERSPATTERN; }
 (?i:"ProcessingPeersMinimum")	{ return PROCESSINGPEERSMINIMUM; }
@@ -268,7 +270,11 @@ nomatch:
 (?i:"NoRelay")		{ return NORELAY; }
 (?i:"LoadExtension")	{ return LOADEXT; }
 (?i:"ConnectPeer")	{ return CONNPEER; }
+(?i:"DiscoverPeer")	{ return DISCOVERPEER; }
+(?i:"ApplicationId")	{ return DISC_APPLICATION; }
+(?i:"AuthorizedPeer")	{ return DISC_AUTHORIZED; }
 (?i:"ConnectTo")	{ return CONNTO; }
+(?i:"BindAddress")	{ return BINDADDRESS; }
 (?i:"No_TLS")		{ return NOTLS; }
 (?i:"TLS_Cred")		{ return TLS_CRED; }
 (?i:"TLS_CA")		{ return TLS_CA; }
