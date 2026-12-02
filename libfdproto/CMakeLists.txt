@@ -44,6 +44,9 @@ SET_TARGET_PROPERTIES(libfdproto PROPERTIES
 
 # The library itself needs other libraries 
 TARGET_LINK_LIBRARIES(libfdproto ${LFDPROTO_LIBS})
+IF(APPLE)
+	SET_TARGET_PROPERTIES(libfdproto PROPERTIES INSTALL_RPATH "@loader_path")
+ENDIF()
 
 
 ####
