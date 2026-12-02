@@ -37,6 +37,10 @@ SET(INSTALL_HEADERS_SUFFIX 		include/freeDiameter 	CACHE PATH "Directory where t
 SET(INSTALL_DAEMON_SUFFIX 		bin 			CACHE PATH "Directory where the daemon binary is installed (relative to CMAKE_INSTALL_PREFIX).")
 SET(INSTALL_LIBRARY_SUFFIX 		${LIB_INSTALL_DIR} 			CACHE PATH "Directory where the freeDiameter libraries are installed (relative to CMAKE_INSTALL_PREFIX).")
 SET(INSTALL_EXTENSIONS_SUFFIX 	${LIB_INSTALL_DIR}/freeDiameter	CACHE PATH "Directory where the extensions are installed / searched (relative to CMAKE_INSTALL_PREFIX).")
+GET_FILENAME_COMPONENT(FD_INSTALL_INCLUDE_ROOT "${INSTALL_HEADERS_SUFFIX}" DIRECTORY)
+IF(NOT FD_INSTALL_INCLUDE_ROOT)
+	SET(FD_INSTALL_INCLUDE_ROOT ".")
+ENDIF()
 
 # All source code should be POSIX 200112L compatible, but some other extensions might be used, so:
 ADD_DEFINITIONS(-D_GNU_SOURCE)
@@ -178,7 +182,7 @@ INCLUDE(CMakePackageConfigHelpers)
 configure_package_config_file(freeDiameterConfig.cmake.in
   ${CMAKE_CURRENT_BINARY_DIR}/freeDiameterConfig.cmake
   INSTALL_DESTINATION ${INSTALL_LIBRARY_SUFFIX}/cmake/freeDiameter
-  PATH_VARS LIB_INSTALL_DIR)
+  PATH_VARS FD_INSTALL_INCLUDE_ROOT INSTALL_LIBRARY_SUFFIX)
 write_basic_package_version_file(
   ${CMAKE_CURRENT_BINARY_DIR}/freeDiameterConfigVersion.cmake
   VERSION ${FD_PROJECT_VERSION_MAJOR}.${FD_PROJECT_VERSION_MINOR}.${FD_PROJECT_VERSION_REV}
@@ -189,9 +193,9 @@ write_basic_package_version_file(
 
 INSTALL(FILES ${CMAKE_CURRENT_BINARY_DIR}/freeDiameterConfig.cmake
               ${CMAKE_CURRENT_BINARY_DIR}/freeDiameterConfigVersion.cmake
-  DESTINATION ${INSTALL_LIBRARY_SUFFIX}/cmake/freeDiameter)
+  DESTINATION ${INSTALL_LIBRARY_SUFFIX}/cmake/freeDiameter
+  COMPONENT freeDiameter-dev)
 
 INSTALL(EXPORT freeDiameter-targets
   DESTINATION ${INSTALL_LIBRARY_SUFFIX}/cmake/freeDiameter
-  EXPORT_LINK_INTERFACE_LIBRARIES
-  COMPONENT freeDiameter-common)
+  COMPONENT freeDiameter-dev)
