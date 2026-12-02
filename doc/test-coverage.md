@@ -19,7 +19,7 @@ unless explicitly enabled.
 | `testsctp` | SCTP socket operations and message streams; it does no SCTP work when built with `DISABLE_SCTP`. |
 | `testostr` | Octet-string hashing and Diameter identity operations. |
 | `testfifo` | FIFO operations, timeouts, concurrent access, cancellation, thresholds, and queue limits, including waking blocked producers when limits change. |
-| `testpeers` | Peer creation, identity lookup, and forced-disconnect peer lifetime. |
+| `testpeers` | Peer creation, identity lookup, forced-disconnect peer lifetime, and opt-in loopback listener configuration and filtering. |
 | `test_peer_failures` | Injected clock failures in peer timers and expiry updates, TCP socket cleanup after a socket-option failure, and message cleanup when an OPEN state transition fails. It does not establish a connection. |
 | `test_tls_list_failures` | With mocked GnuTLS imports and insertion counts, checks that CA and CRL configuration rejects incomplete or failed trust-list insertion. It does not verify actual certificates or CRLs. |
 | `testdict` | Dictionary objects, searches, rules, and deletion. |
@@ -91,6 +91,12 @@ Coverity secret-checking job disables repository-token permissions entirely.
 The Python TLS clients and server in the SCTP shared-port and outgoing-fallback
 tests explicitly require TLS 1.2 or newer. Python 3.6 uses protocol-disable
 flags because it lacks the minimum-version API.
+
+`test_peer_bind_addresses` also checks an opt-in IPv4 loopback-only listener,
+its CER Host-IP-Address, and the absence of a non-loopback listener. It checks
+an IPv6 loopback listener and its CER when IPv6 loopback is available.
+When SCTP and libsctp are available, it also checks the SCTP listener's
+association addresses and the absence of a non-loopback listener.
 
 The separate AddressSanitizer job runs all the C tests, including `testcnx`, and
 the multi-peer scenarios with leak detection enabled, using TCP without TLS and

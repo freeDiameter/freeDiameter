@@ -80,6 +80,8 @@ int got_peer_notcp = 0;
 int got_peer_nosctp = 0;
 static int peer_sctpsec;
 static int got_peer_dtls;
+static struct fd_list listenon_loopbacks;
+static int allow_loopback_listenon;
 
 struct peer_info fddpi;
 
@@ -100,6 +102,7 @@ static void cleanup_peer_options(void)
 %union {
 	char 		 *string;	/* The string is allocated by strdup in lex.*/
 	int		  integer;	/* Store integer values */
+	struct fd_list	 *list;
 }
 
 /* In case of error in the lexical analysis */
@@ -110,7 +113,9 @@ static void cleanup_peer_options(void)
 
 %type <string> 	extconf
 %type <string> 	peerid
+%type <list>	parse_guard
 %destructor { free($$); } peerid
+%destructor { fd_ep_filter($$, 0); } parse_guard
 
 %token		IDENTITY
 %token		REALM
@@ -133,6 +138,7 @@ static void cleanup_peer_options(void)
 %token		QOUTLIMIT
 %token		QLOCALLIMIT
 %token		LISTENON
+%token		ALLOWLOOPBACKLISTENON
 %token		PRIVATELISTENON
 %token		THRPERSRV
 %token		PROCESSINGPEERSPATTERN
@@ -162,6 +168,34 @@ static void cleanup_peer_options(void)
 %%
 
 	/* The grammar definition - Sections blocks. */
+configuration:		parse_guard conffile
+			{
+				struct fd_list *li;
+				int ret = 0;
+
+				for (li = $1->next; li != $1; li = li->next) {
+					struct fd_endpoint *ep = (struct fd_endpoint *)li;
+					ret = fd_ep_add_merge(&conf->cnf_endpoints, &ep->sa, sSAlen(&ep->sa),
+						EP_FL_CONF | (allow_loopback_listenon ? EP_ACCEPTALL : 0));
+					if (ret)
+						break;
+				}
+				CHECK_FCT_DO(fd_ep_filter($1, 0), YYABORT);
+				if (ret) {
+					CHECK_FCT_DO(ret, { if (__ret__ == ENOMEM) YYNOMEM; YYABORT; });
+				}
+			}
+			;
+
+/* The guard frees staged endpoints when the parser aborts before completion. */
+parse_guard:		/* empty */
+			{
+				fd_list_init(&listenon_loopbacks, NULL);
+				allow_loopback_listenon = 0;
+				$$ = &listenon_loopbacks;
+			}
+			;
+
 conffile:		/* Empty is OK -- for simplicity here, we reject in daemon later */
 			| conffile identity
 			| conffile realm
@@ -171,6 +205,7 @@ conffile:		/* Empty is OK -- for simplicity here, we reject in daemon later */
 			| conffile secport
 			| conffile sctpstreams
 			| conffile listenon
+			| conffile allowloopbacklistenon
 			| conffile privatelistenon
 			| conffile thrpersrv
 			| conffile processingpeerspattern
@@ -265,15 +300,27 @@ listenon:		LISTENON '=' QSTRING ';'
 			{
 				struct addrinfo hints, *ai;
 				int ret;
+				int loopback;
 				
 				memset(&hints, 0, sizeof(hints));
 				hints.ai_flags = AI_PASSIVE | AI_NUMERICHOST;
 				ret = getaddrinfo($3, NULL, &hints, &ai);
 				if (ret) { free($3); yyerror (&yylloc, conf, gai_strerror(ret)); YYERROR; }
-				CHECK_FCT_DO( fd_ep_add_merge( &conf->cnf_endpoints, ai->ai_addr, ai->ai_addrlen, EP_FL_CONF ),
+				loopback = (ai->ai_family == AF_INET &&
+					IN_IS_ADDR_LOOPBACK(&((sSA4 *)ai->ai_addr)->sin_addr)) ||
+					(ai->ai_family == AF_INET6 &&
+					IN6_IS_ADDR_LOOPBACK(&((sSA6 *)ai->ai_addr)->sin6_addr));
+				CHECK_FCT_DO( fd_ep_add_merge( loopback ? &listenon_loopbacks : &conf->cnf_endpoints,
+					ai->ai_addr, ai->ai_addrlen, EP_FL_CONF | (loopback ? EP_ACCEPTALL : 0) ),
 					{ free($3); freeaddrinfo(ai); YYERROR; } );
 				freeaddrinfo(ai);
 				free($3);
+			}
+			;
+
+allowloopbacklistenon:	ALLOWLOOPBACKLISTENON ';'
+			{
+				allow_loopback_listenon = 1;
 			}
 			;
 

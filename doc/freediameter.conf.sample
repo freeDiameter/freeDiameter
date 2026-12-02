@@ -82,12 +82,22 @@
 # Default : IPv6 enabled
 #No_IPv6;
 
-# Specify local addresses the server must bind to
+# Specify local addresses the server must bind to.
 # ListenOn addresses are also advertised in CER/CEA and SCTP INIT.
+# IPv6 link-local ListenOn addresses are ignored, including scoped addresses.
+# If no usable ListenOn remains, the daemon may listen on all addresses.
 # Default : listen on all addresses available and advertise their addresses.
 #ListenOn = "202.249.37.5";
 #ListenOn = "2001:200:903:2::202:1";
-#ListenOn = "fe80::21c:5ff:fe98:7d62%eth0";
+
+# Allow explicitly configured IPv4 and IPv6 loopback ListenOn addresses.
+# These addresses are advertised in CER/CEA and SCTP INIT, so enable this
+# only for peers that can reach them on the same host. Automatic address
+# discovery is unchanged; this does not enable IPv6 link-local ListenOn.
+# Default: disabled; the directive may appear before or after ListenOn.
+#AllowLoopbackListenOn;
+#ListenOn = "127.0.0.1";
+#ListenOn = "::1";
 
 # Bind additional listener addresses without advertising them to peers on the
 # public ListenOn sockets. This requires at least one explicit ListenOn entry;
