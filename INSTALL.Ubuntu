@@ -1,8 +1,10 @@
 # Ubuntu and Debian
 
-The current GitHub Actions workflow runs the standard build and tests on
-`ubuntu-latest`; this is not evidence for every Ubuntu or Debian release. See
-`INSTALL` for the portable source-build procedure.
+The standard GitHub Actions workflow runs source builds and tests on
+`ubuntu-latest`; that alone is not evidence for every Ubuntu or Debian release.
+A separate [package-validation workflow](.github/workflows/package-validation.yml)
+runs weekly and can also be started manually. See `INSTALL` for the portable
+source-build procedure.
 
 ## Install a distribution package
 
@@ -67,28 +69,26 @@ disable tests and do not install the source-tree PQC test harness.
 
 ## Packaging validation
 
-Debian packaging metadata and rules are in `contrib/debian`. Full binary
-package builds and installations of the 2.0.0 validation snapshot and the
-unreleased 2.0.1 tree succeeded in a Debian 13 amd64 container with GnuTLS
-3.8.9. The EAP package contains `eap_tls.emp`; the 2.0.0 package passed the
-classical EAP-TLS method regression with stubbed account lookup and installed
-libraries. An installed-package CMake consumer compiled, linked and passed
-its test. The installed daemon's `--help` command also succeeded.
-The generated runtime dependency was `libgnutls30t64 (>= 3.8.1)`; generated
-dependencies can be stricter than the source-build minimum.
+Debian packaging metadata and rules are in [`contrib/debian`](contrib/debian).
+The scheduled workflow builds binary packages for Debian 11 (Bullseye), Debian
+12 (Bookworm), Debian 13 (Trixie), Ubuntu 22.04 (Jammy), Ubuntu 24.04 (Noble),
+and Ubuntu 26.04 (Resolute), in matching amd64 containers. It runs Lintian
+(errors fail the job), installs the generated packages with service autostart
+blocked, checks the daemon's `--help`, verifies the EAP-TLS plugin and
+installed CMake package, then compiles and links a CMake consumer. The same
+checks passed locally on all six images on 2026-12-03.
 
-The package rules disable tests. Service autostart was blocked during
-installation; no database-backed or network application exchange was tested.
-The ML-DSA-87 testbed failed while the installed daemon loaded its certificate
-and private key, and the library rejected the hybrid example's
-`GROUP-X25519-MLKEM768` priority. These packages were therefore not
-PQC-qualified. Compiler warnings remain. Local rootless UID-mapping
-accommodations were limited to APT,
-the manual-page cache and the copied build-tree ownership; host packages
-and tracked package rules were not altered for those accommodations.
+Debian 11 reached end of Debian LTS in August 2026. Its matrix job uses the
+Debian archive and is a compatibility check only, not a recommendation to
+deploy an unsupported release. Debian 10 and Ubuntu 20.04 are not targets for
+the current packaging metadata, which requires `debhelper-compat (= 13)`.
+Package generation and installation were not checked on other releases or
+architectures.
 
-An earlier binary build succeeded on Ubuntu 24.04 amd64, without installation
-or runtime validation. Review the current packaging files and build
-environment before producing or installing packages. Do not rely on old
-repository, debhelper, or package installation commands from prior versions
-of this file.
+These are package build and smoke checks, not the CTest suite: the Debian rules
+disable tests. The checks do not start the service or exercise database-backed
+applications, live network exchanges, or PQC handshakes. Lintian warnings may
+remain; only Lintian errors fail the workflow. Generated runtime dependencies
+are release-specific and can be stricter than the source-build minimum, so
+build packages separately for each target release rather than moving binaries
+from a newer release to an older one.

@@ -31,7 +31,9 @@ Package: freediameter-dev
 Architecture: any
 Section: contrib/devel
 Depends: freediameter-common (= ${binary:Version}), libsctp-dev, libgnutls28-dev (>= 3.6.5), libgcrypt-dev
-Description: This package provides the development files for freeDiameter.
+Description: freeDiameter development files
+ This package contains the headers, libraries, and CMake configuration needed
+ to build applications and extensions against freeDiameter.
 
 Package: freediameter-daemon
 Architecture: any
@@ -155,17 +157,17 @@ Description: RADIUS/Diameter extensible gateway.
  Currently, the following plugins are available:
   - echodrop.rgwx : drop or echo a RADIUS attribute. 
                     The attribute is not converted to Diameter.
-		    See echodrop.rgwx.conf.sample for details.
+                    See echodrop.rgwx.conf.sample for details.
   - auth.rgwx : Convert Access-Request to Diameter AAR or DER.
                 Requests For Comments: RADIUS: 2865, 3162, 2868,
-		2869, 3579; Diameter: 4005, 4072.
-		Requires freediameter-dictionary-rfc4072.
+                2869, 3579; Diameter: 4005, 4072.
+                Requires freediameter-dictionary-rfc4072.
   - sip.rgwx  : Convert Access-Request to Diameter SIP messages.
                 Requests For Comments: Diameter: 4740.
-		Requires freediameter-dictionary-rfc4740.
+                Requires freediameter-dictionary-rfc4740.
   - acct.rgwx : Converts Accounting-Request (2866) to Diameter 
                 ACR (3588).
-		Requires freediameter-dictionary-rfc4072.
+                Requires freediameter-dictionary-rfc4072.
  .
  In order to use this extension, your main freeDiameter 
  configuration file must contain a LoadExtension directive. 

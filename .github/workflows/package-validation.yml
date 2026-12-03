@@ -1,0 +1,37 @@
+name: Debian and Ubuntu packages
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: ${{ matrix.release }}
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - release: Debian 11 (Bullseye, compatibility-only)
+            image: debian:bullseye
+          - release: Debian 12 (Bookworm)
+            image: debian:bookworm
+          - release: Debian 13 (Trixie)
+            image: debian:trixie
+          - release: Ubuntu 22.04 (Jammy)
+            image: ubuntu:22.04
+          - release: Ubuntu 24.04 (Noble)
+            image: ubuntu:24.04
+          - release: Ubuntu 26.04 (Resolute)
+            image: ubuntu:26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build, lint, install, and smoke-test packages
+        run: sh tests/package_validation.sh

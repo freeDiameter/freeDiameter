@@ -95,6 +95,17 @@ CI runs the four focused crypto tests in a Fedora container, replacing the
 redundant TLS/TCP multi-peer matrix entry with DTLS enabled but SCTP unused.
 The other TCP, SCTP, DTLS and SCTP-AUTH matrix entries are retained.
 
+## Debian and Ubuntu package smoke checks
+
+The separate [package-validation workflow](../.github/workflows/package-validation.yml)
+runs weekly and on manual request. It builds Debian binary packages, runs
+Lintian, installs the packages in matching amd64 containers, and checks daemon
+startup help, selected installed files, and an installed-package CMake
+consumer. Debian 11 uses archived repositories and is included for
+compatibility only. These checks do not run CTest or exercise the installed
+daemon against live peers or databases; see the [packaging guide](../INSTALL.Ubuntu)
+for the release list and validation details.
+
 ## Opt-in multi-peer plan
 
 For example, from the repository root:

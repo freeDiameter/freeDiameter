@@ -1,0 +1,13 @@
+[Unit]
+Description=freeDiameter daemon
+After=network.target
+
+[Service]
+Type=forking
+EnvironmentFile=-/etc/default/freediameter
+PIDFile=/run/freediameter.pid
+ExecStart=/usr/bin/freeDiameterd --daemon --pidfile=/run/freediameter.pid $DAEMON_OPTS
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

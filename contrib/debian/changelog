@@ -9,8 +9,12 @@ freediameter (2.0.1) UNRELEASED; urgency=low
   * Require GnuTLS 3.6.5 or later for building, correct the GnuTLS
     development-package dependency, and declare pkg-config for dependency
     discovery.
+  * Keep builds compatible with Bison 3.7 and compilers defaulting to newer
+    C language revisions.
   * Enable the EAP-TLS method in the EAP server package and ship the CMake
     package configuration in freediameter-dev.
+  * Add a systemd unit and scheduled Debian/Ubuntu package build, installation,
+    smoke-test, and Lintian validation.
 
  -- Sebastien Decugis <sdecugis@freediameter.net>  Thu, 03 Dec 2026 10:33:09 +0100
 

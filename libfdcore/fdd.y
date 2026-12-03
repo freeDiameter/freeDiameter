@@ -60,6 +60,9 @@
 #include <limits.h>
 #include "fdd.tab.h"	/* bug : bison does not define the YYLTYPE before including this block, so... */
 
+/* Bison 3.7 lacks YYNOMEM; keep its memory-exhaustion return path. */
+#define FD_PARSER_NOMEM goto yyexhaustedlab
+
 /* The Lex parser prototype */
 int fddlex(YYSTYPE *lvalp, YYLTYPE *llocp);
 
@@ -183,7 +186,7 @@ configuration:		parse_guard conffile
 				}
 				CHECK_FCT_DO(fd_ep_filter($1, 0), YYABORT);
 				if (ret) {
-					CHECK_FCT_DO(ret, { if (__ret__ == ENOMEM) YYNOMEM; YYABORT; });
+					CHECK_FCT_DO(ret, { if (__ret__ == ENOMEM) FD_PARSER_NOMEM; YYABORT; });
 				}
 			}
 			;
@@ -381,7 +384,7 @@ processingpeerspattern:		PROCESSINGPEERSPATTERN '=' QSTRING ';'
 						bl = regerror(err, &conf->cnf_processing_peers_pattern_regex, NULL, 0);
 
 						/* Alloc the buffer for error message */
-						CHECK_MALLOC_DO( buf = malloc(bl), { free(pattern); YYNOMEM; } );
+						CHECK_MALLOC_DO( buf = malloc(bl), { free(pattern); FD_PARSER_NOMEM; } );
 
 						/* Get the error message content */
 						regerror(err, &conf->cnf_processing_peers_pattern_regex, buf, bl);

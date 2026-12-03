@@ -5,6 +5,8 @@ CMAKE_MINIMUM_REQUIRED(VERSION 3.10)
 
 # Name of the project
 PROJECT("freeDiameter")
+SET(CMAKE_C_STANDARD 99)
+SET(CMAKE_C_STANDARD_REQUIRED ON)
 
 # Information to display in daemon's help
 SET(FD_PROJECT_NAME freeDiameter CACHE STRING "Project name")

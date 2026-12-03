@@ -42,10 +42,6 @@
 
 void yyerror (YYLTYPE *llocp, struct tls_config * config, const char *s);
 
-extern int yywrap();
-extern int yylex();
-
-
 /* The Lex parser prototype */
 int eaptlslex(YYSTYPE *lvalp, YYLTYPE *llocp);
 

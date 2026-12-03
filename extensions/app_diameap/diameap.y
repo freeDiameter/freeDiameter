@@ -43,10 +43,6 @@
 
 void yyerror (YYLTYPE *llocp, struct diameap_conf * config, const char *s);
 
-extern int yywrap();
-extern int yylex();
-
-
 /* The Lex parser prototype */
 int diameaplex(YYSTYPE *lvalp, YYLTYPE *llocp);
 

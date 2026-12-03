@@ -72,6 +72,11 @@ configurations, not a platform support matrix or a guarantee for other
 versions and packaging systems. The `INSTALL.*` files contain platform
 caveats and, where noted, historical or unverified guidance.
 
+The scheduled/manual Debian and Ubuntu package workflow is a separate check:
+it builds, lints, installs and smoke-tests packages in release-specific
+amd64 containers. See [Debian and Ubuntu packaging validation](INSTALL.Ubuntu)
+for the exact releases and its limits.
+
 For post-quantum dependencies and examples, see the
 [TLS/PQC guide](doc/pqc.md). Composite signatures require native TLS-library
 support beyond certificate-generation tooling; the guide records the current
