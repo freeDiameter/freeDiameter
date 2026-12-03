@@ -95,6 +95,8 @@
 				return CRLPATH;
 			}
 
+(?i:"TLS_Prio")		{ return PRIORITY; }
+
 (?i:"check_cert_cn_username")		{
 				return CHECK_CN_USERNAME;
 			}

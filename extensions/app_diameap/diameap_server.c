@@ -144,6 +144,7 @@ static int diameap_initialize_diameap_sm(
 
 	int i;
 
+	diameap_sm->eap_sm.key_name_length = 0;
 	/* Initialize Long Term Variables */
 	if (diameap_sess_data != NULL)
 	{
@@ -2970,8 +2971,8 @@ static int diameap_add_eap_success_avps(
 		if (avp_attrib->value.os.len == 0)
 		{
 			CHECK_FCT(fd_msg_avp_new(dataobj_eap_key_name, 0, &avp));
-			avp_val.os.data = NULL;//
-			avp_val.os.len = 0;//
+			avp_val.os.data = diameap_sm->eap_sm.key_name;
+			avp_val.os.len = diameap_sm->eap_sm.key_name_length;
 			CHECK_FCT(fd_msg_avp_setvalue(avp, &avp_val));
 			CHECK_FCT( fd_msg_avp_add( ans, MSG_BRW_LAST_CHILD, avp ) );
 			free_avp_attrib(avp_attrib);

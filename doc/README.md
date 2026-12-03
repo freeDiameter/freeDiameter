@@ -9,6 +9,8 @@ Features and extensions depend on build options and platform prerequisites.
   two-peer test without changing system configuration.
 - [Operations](operations.md): daemon configuration, peers, security,
   discovery, signals and troubleshooting.
+- [TLS and PQC testbed](pqc.md): protocol-version policy, ML-DSA-87,
+  hybrid ML-KEM and EAP-TLS 1.3 examples and limitations.
 - [RFC 6733 compatibility](rfc6733-compatibility.md): implementation status,
   verified errata, transport qualifications and conformance limits.
 - [Extensions](extensions/README.md): select, load and configure extensions.

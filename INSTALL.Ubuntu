@@ -30,10 +30,65 @@ dependencies include `libpq-dev` for `app_acct`, MySQL development files for
 `app_sip` and `app_diameap`, `libxml2-dev` for `dict_legacy_xml`, and
 `python3-dev` plus `swig` for `dbg_interactive`.
 
-Debian packaging metadata and rules are in `contrib/debian`. A binary package
-build of 2.0.0 succeeded in an Ubuntu 24.04 amd64 container, with compiler
-and package metadata warnings. The package rules disable tests; the resulting
-packages were not installed or runtime-tested. Review the current packaging
-files and build environment before producing or installing packages. Do not
-rely on old repository, debhelper, or package installation commands from
-prior versions of this file.
+## TLS and PQC requirements when rebuilding this source
+
+The Debian packaging requires `libgnutls28-dev (>= 3.6.5)`, including in the
+`freediameter-dev` package. This matches the normal build's TLS 1.3 minimum.
+Runtime library dependencies are generated with `${shlibs:Depends}` from
+the linked libraries and their distribution metadata; this handles both
+`libgnutls30` and the newer `libgnutls30t64` package name.
+
+This minimum does **not** promise PQC support. Native ML-DSA TLS signatures
+require GnuTLS >= 3.8.10 with the algorithms enabled; the hybrid example also
+requires X25519+ML-KEM-768. OpenSSL >= 3.5 is needed to generate the example
+ML-DSA credentials, not to run a daemon with already provisioned credentials.
+The [TLS/PQC guide](doc/pqc.md) describes the actual handshake checks and
+the separate composite-signature dependency blocker.
+
+As checked on 2026-12-03,
+[Debian 12](https://packages.debian.org/bookworm/libgnutls28-dev) supplies
+GnuTLS 3.7.9 and
+[Debian 13](https://packages.debian.org/trixie/libgnutls28-dev) supplies
+3.8.9; the local Ubuntu 24.04 validation environment supplies 3.8.3.
+These versions satisfy the normal TLS build requirement, but are below the
+documented ML-DSA TLS baseline. Do not describe the resulting packages as
+PQC-validated. Security-update revisions and distribution backports may
+change; inspect the actual candidates with:
+
+```sh
+apt-cache policy libgnutls28-dev
+dpkg-query -W libgnutls28-dev 'libgnutls30*' openssl
+```
+
+For PQC, use the validated container or a properly packaged, compatible
+crypto stack and run the opt-in tests. Do not mix distribution repositories
+or replace system crypto libraries manually. The Debian package rules
+disable tests and do not install the source-tree PQC test harness.
+
+## Packaging validation
+
+Debian packaging metadata and rules are in `contrib/debian`. Full binary
+package builds and installations of the 2.0.0 validation snapshot and the
+unreleased 2.0.1 tree succeeded in a Debian 13 amd64 container with GnuTLS
+3.8.9. The EAP package contains `eap_tls.emp`; the 2.0.0 package passed the
+classical EAP-TLS method regression with stubbed account lookup and installed
+libraries. An installed-package CMake consumer compiled, linked and passed
+its test. The installed daemon's `--help` command also succeeded.
+The generated runtime dependency was `libgnutls30t64 (>= 3.8.1)`; generated
+dependencies can be stricter than the source-build minimum.
+
+The package rules disable tests. Service autostart was blocked during
+installation; no database-backed or network application exchange was tested.
+The ML-DSA-87 testbed failed while the installed daemon loaded its certificate
+and private key, and the library rejected the hybrid example's
+`GROUP-X25519-MLKEM768` priority. These packages were therefore not
+PQC-qualified. Compiler warnings remain. Local rootless UID-mapping
+accommodations were limited to APT,
+the manual-page cache and the copied build-tree ownership; host packages
+and tracked package rules were not altered for those accommodations.
+
+An earlier binary build succeeded on Ubuntu 24.04 amd64, without installation
+or runtime validation. Review the current packaging files and build
+environment before producing or installing packages. Do not rely on old
+repository, debhelper, or package installation commands from prior versions
+of this file.

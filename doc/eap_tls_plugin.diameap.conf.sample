@@ -1,4 +1,10 @@
 #### a sample configuration file for EAP-TLS
+#
+# TLS 1.3 (RFC 9190) is preferred, with TLS 1.2 (RFC 5216) fallback.
+# Explicit TLS_Prio settings may enable deprecated TLS 1.0/1.1 with a WARNING.
+# Future TLS versions are not enabled.
+# TLS settings here are independent of the outer Diameter transport.
+# See doc/pqc.md for PQC examples, identity mapping and test limitations.
 
 #Certificate and Private key files
 #Cred = "<Path to certificate>" : "<Path to private Key>";
@@ -6,8 +12,20 @@
 #CA file
 #CA = "<Path to CA file>";
 
-#CRL file
+# CRL file: TLS 1.3 requires valid, current issuer CRLs for the client chain.
+# Supply all required CRLs in PEM format. Missing coverage fails closed.
+# No online OCSP fetching is performed. Update CRLs and restart before expiry.
 #CRL = "<Path to CRL file>";
 
-#Enable/disable checking certificate's CN
+# GnuTLS priorities (same defaults and legacy warnings as the Diameter transport).
+# Default prefers TLS 1.3 and permits TLS 1.2; TLS 1.3 requires the CRL above.
+#TLS_Prio = "NORMAL:-VERS-ALL:+VERS-TLS1.3:+VERS-TLS1.2";
+# Hybrid ML-KEM with ML-DSA-87 credentials requires PQC-capable GnuTLS:
+#TLS_Prio = "NORMAL:-VERS-ALL:+VERS-TLS1.3:-GROUP-ALL:+GROUP-X25519-MLKEM768:+SIGN-ML-DSA-87";
+
+# TLS 1.3 always maps the verified certificate CN to an active EAP-TLS
+# database account (type 13, vendor 0); an anonymous outer identity such as
+# @realm selects the method but does not authorize that account.
+# Pre-TLS 1.3: require an exact certificate CN / selected username match.
+# Default is 0 for TLS 1.2 compatibility; enabling it is recommended.
 check_cert_cn_username = 1;

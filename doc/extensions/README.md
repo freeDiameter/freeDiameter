@@ -56,6 +56,8 @@ DiamEAP also has method plug-ins: `eap_identity` is enabled by default when
 `app_diameap` is built; `eap_md5` and `eap_tls` are disabled by default.
 They build as `.emp` modules. EAP-TLS uses GnuTLS. See the DiamEAP README and
 configuration sample for setup details.
+The [TLS/PQC guide](../pqc.md) describes the RFC 9190 TLS 1.3 flow,
+certificate-to-account mapping, required CRLs and ML-DSA/hybrid examples.
 
 ## Routing
 

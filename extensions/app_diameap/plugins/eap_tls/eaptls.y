@@ -80,6 +80,7 @@ int eaptlslex(YYSTYPE *lvalp, YYLTYPE *llocp);
 %token 		CAPATH
 %token 		CRLPATH
 %token		CHECK_CN_USERNAME
+%token		PRIORITY
 
 %%	
 
@@ -88,6 +89,11 @@ confparams : 	/* empty */
 		| confparams CA_file
 		| confparams CRL_file
 		| confparams CHECK_CN_USERNAME_param
+		| confparams PRIORITY '=' iSTRING ';'
+		{
+			free(config->priority);
+			config->priority = $4;
+		}
 		| confparams errors
 		{
 			return EINVAL;

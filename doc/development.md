@@ -97,6 +97,14 @@ multi-peer plans, assertions and limitations. The
 [container guide](../contrib/containers/README) describes disposable database
 fixtures. Do not run database fixtures against production data.
 
+The [TLS/PQC guide](pqc.md) describes the shared internal default and legacy-warning
+helper and EAP-TLS 1.3 behavior. EAP method plugins and the DiamEAP extension
+must be rebuilt together after changes to their internal state structures.
+The method owns its GnuTLS session and buffered TLS flights until
+`eap_tls_free`; configured credentials, CRLs and priority strings are owned
+by the plugin until unregistration. Key export requires authenticated
+success and returns separately allocated MSK/EMSK buffers to the EAP engine.
+
 When changing public behavior, update the corresponding header comments,
 configuration samples, guides and focused tests together. See the
 [documentation index](README.md) and

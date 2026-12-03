@@ -81,6 +81,7 @@ SET(TEST_LIST
 	testsess
 	testdisp
 	testcnx
+	test_tls_policy
 	testloadext
 	testserver
 	testshutdown
@@ -199,6 +200,9 @@ FOREACH( TEST ${TEST_LIST} )
    ENDIF()
 ENDFOREACH( TEST )
 
+SET_TESTS_PROPERTIES(test_tls_policy PROPERTIES
+	ENVIRONMENT "GNUTLS_SYSTEM_PRIORITY_FILE=/dev/null")
+
 # Exercise the daemon parser with controlled GnuTLS trust-list insertion results.
 ADD_EXECUTABLE(test_tls_list_failures test_tls_list_failures.c)
 ADD_DEPENDENCIES(test_tls_list_failures libfdcore)
@@ -252,7 +256,8 @@ IF(BUILD_TWO_PEER_TESTS OR (BUILD_MULTI_PEER_TESTS AND (TWO_PEER_USE_TLS OR TWO_
 	MESSAGE(FATAL_ERROR "Two-peer test options were renamed: unset BUILD_TWO_PEER_TESTS, TWO_PEER_USE_TLS and TWO_PEER_USE_SCTP, and use BUILD_MULTI_PEER_TESTS, MULTI_PEER_USE_TLS and MULTI_PEER_USE_SCTP instead")
 ENDIF()
 
-IF(TARGET dbg_interactive OR BUILD_MULTI_PEER_TESTS OR TEST_DIAMEAP_EXCHANGE OR TEST_APP_SIP_DISPATCH)
+OPTION(BUILD_PQC_TESTS "Require ML-DSA-87 and hybrid ML-KEM regression tests (no capability skips)" OFF)
+IF(TARGET dbg_interactive OR BUILD_MULTI_PEER_TESTS OR TEST_DIAMEAP_EXCHANGE OR TEST_APP_SIP_DISPATCH OR TARGET eap_tls OR BUILD_PQC_TESTS)
 	IF(CMAKE_VERSION VERSION_LESS 3.12)
 		FIND_PACKAGE(PythonInterp 3.6 REQUIRED)
 		SET(DBG_INTERACTIVE_TEST_PYTHON ${PYTHON_EXECUTABLE})
@@ -260,6 +265,41 @@ IF(TARGET dbg_interactive OR BUILD_MULTI_PEER_TESTS OR TEST_DIAMEAP_EXCHANGE OR 
 		FIND_PACKAGE(Python3 3.6 REQUIRED COMPONENTS Interpreter)
 		SET(DBG_INTERACTIVE_TEST_PYTHON ${Python3_EXECUTABLE})
 	ENDIF()
+ENDIF()
+
+IF(TARGET eap_tls)
+	FIND_PACKAGE(MySQL REQUIRED)
+	ADD_EXECUTABLE(test_eap_tls test_eap_tls.c
+		../extensions/app_diameap/diameap_tls.c
+		../extensions/app_diameap/diameap_eappacket.c)
+	TARGET_INCLUDE_DIRECTORIES(test_eap_tls PRIVATE ../extensions/app_diameap ${MySQL_INCLUDE_DIR})
+	TARGET_LINK_LIBRARIES(test_eap_tls libfdcore libfdproto ${GNUTLS_LIBRARIES} ${CMAKE_DL_LIBS})
+	SET_TARGET_PROPERTIES(test_eap_tls PROPERTIES ENABLE_EXPORTS ON)
+	ADD_DEPENDENCIES(test_eap_tls eap_tls)
+	FIND_PROGRAM(TLS_TEST_OPENSSL NAMES openssl)
+	IF(NOT TLS_TEST_OPENSSL)
+		MESSAGE(FATAL_ERROR "EAP-TLS regression tests require openssl")
+	ENDIF()
+	ADD_TEST(NAME test_eap_tls
+		COMMAND ${DBG_INTERACTIVE_TEST_PYTHON} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_tls_crypto.py
+			--eap $<TARGET_FILE:test_eap_tls> --plugin $<TARGET_FILE:eap_tls>
+			--openssl ${TLS_TEST_OPENSSL})
+	SET_TESTS_PROPERTIES(test_eap_tls PROPERTIES TIMEOUT 90 LABELS "crypto")
+ENDIF()
+
+IF(BUILD_PQC_TESTS)
+	IF(NOT TARGET test_app OR NOT TARGET eap_tls)
+		MESSAGE(FATAL_ERROR "BUILD_PQC_TESTS requires BUILD_TEST_APP, BUILD_APP_DIAMEAP and BUILD_EAP_TLS")
+	ENDIF()
+	FOREACH(PROFILE mldsa87 hybrid)
+		ADD_TEST(NAME test_pqc_${PROFILE}
+			COMMAND ${DBG_INTERACTIVE_TEST_PYTHON} -B ${CMAKE_CURRENT_SOURCE_DIR}/test_tls_crypto.py
+				--profile ${PROFILE} --daemon $<TARGET_FILE:freeDiameterd>
+				--test-app $<TARGET_FILE:test_app>
+				--eap $<TARGET_FILE:test_eap_tls> --plugin $<TARGET_FILE:eap_tls>
+				--openssl ${TLS_TEST_OPENSSL})
+		SET_TESTS_PROPERTIES(test_pqc_${PROFILE} PROPERTIES TIMEOUT 120 LABELS "crypto;pqc")
+	ENDFOREACH()
 ENDIF()
 
 IF(TEST_DIAMEAP_EXCHANGE)

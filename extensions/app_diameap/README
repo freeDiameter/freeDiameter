@@ -74,6 +74,18 @@ Authorization is disabled by default and can be enabled with
 default maximum number of invalid EAP packets is 5; the sample shows the
 directives for changing these values.
 
+EAP-TLS prefers TLS 1.3 (RFC 9190) and permits TLS 1.2 (RFC 5216) by default.
+Explicit TLS_Prio settings may enable deprecated TLS 1.0/1.1 with a WARNING,
+subject to GnuTLS support and system crypto policy.
+TLS 1.3 requires current issuer CRLs covering the client
+chain, an active EAP-TLS account matching the authenticated certificate CN,
+and an anonymous outer identity account selecting type 13/vendor 0.
+Its TLS_Prio setting is independent of the outer Diameter connection.
+Full authentication is required; resumption, early data and post-handshake
+authentication are not enabled. Pre-TLS 1.3 retains its optional exact CN check.
+See the [TLS/PQC guide](../../doc/pqc.md) for ML-DSA-87 and hybrid ML-KEM
+examples, key derivation, revocation requirements and regression-test scope.
+
 
 For more documentation on configuring DiamEAP, visit the documentation page of the project : http://diameap.yagami.freediameter.net/documentation
 

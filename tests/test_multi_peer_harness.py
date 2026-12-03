@@ -113,7 +113,7 @@ class HarnessTest(unittest.TestCase):
                 self.assertIn("Port = 30001;", config)
                 self.assertIn("Port = 30003;", config)
                 self.assertEqual(config.count("ConnectPeer ="), 2)
-                credentials.assert_called_once_with(directory, "/openssl", peers.identities)
+                credentials.assert_called_once_with(directory, "/openssl", peers.identities, "rsa:2048")
 
     def test_invalid_topology_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:

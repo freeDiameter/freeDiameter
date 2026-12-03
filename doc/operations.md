@@ -44,6 +44,12 @@ passwords. `No_TLS` assumes external transport security such as IPsec; it
 does not establish that security. Do not copy cleartext or test credentials
 from local fixtures into a production deployment.
 
+TLS prefers version 1.3 and permits 1.2 by default. Explicit global, per-peer
+or discovery priorities may enable deprecated earlier versions supported by
+GnuTLS, with a notice-level `WARNING`. DTLS/SCTP still requires
+DTLS 1.2, not DTLS 1.3. See the [TLS/PQC guide](pqc.md) for ML-DSA-87 and
+hybrid ML-KEM examples, prerequisites and the separate EAP-TLS policy.
+
 SCTP and experimental DTLS/SCTP depend on build and host support.
 The sample describes secure port defaults, `ENABLE_DTLS_SCTP`, SCTP-AUTH,
 fallback behavior, record-size limits and per-peer security selection.

@@ -3,8 +3,8 @@ Section: contrib/net
 Priority: extra
 Maintainer: Sebastien Decugis <sdecugis@freediameter.net>
 Build-Depends: debhelper-compat (= 13),
- cmake, make, gcc, g++, bison, flex,
- libsctp-dev, libgnutls28-dev, libidn2-dev,
+ cmake, make, gcc, g++, bison, flex, pkg-config,
+ libsctp-dev, libgnutls28-dev (>= 3.6.5), libidn2-dev,
  libpq-dev, default-libmysqlclient-dev, libxml2-dev, libgcrypt20-dev
 Standards-Version: 4.7.2
 Homepage: https://github.com/freeDiameter/freeDiameter
@@ -30,7 +30,7 @@ Description: The freeDiameter libraries.
 Package: freediameter-dev
 Architecture: any
 Section: contrib/devel
-Depends: freediameter-common (= ${binary:Version}), libsctp-dev, libgnutls-dev, libgcrypt-dev
+Depends: freediameter-common (= ${binary:Version}), libsctp-dev, libgnutls28-dev (>= 3.6.5), libgcrypt-dev
 Description: This package provides the development files for freeDiameter.
 
 Package: freediameter-daemon

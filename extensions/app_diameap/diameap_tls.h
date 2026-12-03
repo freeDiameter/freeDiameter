@@ -77,6 +77,7 @@ struct tls_config{
 	char * certfile;
 	char * cafile;
 	char * crlfile;
+	char * priority;
 
 	//configuration parameters
 	boolean check_cert_cn_username;
@@ -84,6 +85,8 @@ struct tls_config{
 	int max_size;
 
 	gnutls_certificate_credentials_t cert_cred;
+	gnutls_x509_crl_t *crls;
+	unsigned int crl_count;
 };
 
 struct tls_msg{
@@ -103,6 +106,9 @@ struct tls_data
 	int more_tosend_length;	/* 0 if no more fragment to send. Otherwise the length of the buff not yet sent */
 	boolean more_toreceive; /* TRUE if wait for more fragments. */
 	boolean handshake; 		/* TRUE if handshake terminated successful. */
+	boolean authenticated;
+	boolean success_pending;
+	boolean success_sent;
 };
 
 int diameap_tls_init(struct tls_config * tls_conf );

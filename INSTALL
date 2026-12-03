@@ -1,7 +1,7 @@
 ## Build from source
 
 freeDiameter uses CMake (3.10 or newer). A basic build requires C and C++
-compilers, Bison 3.0 or newer, Flex, pkg-config, GnuTLS and libgcrypt
+compilers, Bison 3.0 or newer, Flex, pkg-config, GnuTLS >= 3.6.5 and libgcrypt
 development files, and libidn2 development files. SCTP support is enabled by
 default and requires SCTP headers and libraries; configure with
 `-DDISABLE_SCTP=ON` to omit it.
@@ -71,3 +71,8 @@ multi-peer matrix runs on Ubuntu 24.04. These CI jobs are evidence for those
 configurations, not a platform support matrix or a guarantee for other
 versions and packaging systems. The `INSTALL.*` files contain platform
 caveats and, where noted, historical or unverified guidance.
+
+For post-quantum dependencies and examples, see the
+[TLS/PQC guide](doc/pqc.md). Composite signatures require native TLS-library
+support beyond certificate-generation tooling; the guide records the current
+dependency blocker and the checks required before enabling such a profile.

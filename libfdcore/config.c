@@ -39,9 +39,7 @@
 
 /* Configuration management */
 
-#ifndef GNUTLS_DEFAULT_PRIORITY
-# define GNUTLS_DEFAULT_PRIORITY "NORMAL"
-#endif /* GNUTLS_DEFAULT_PRIORITY */
+#include "tls_policy.h"
 #ifndef GNUTLS_DEFAULT_DHBITS
 # define GNUTLS_DEFAULT_DHBITS 1024
 #endif /* GNUTLS_DEFAULT_DHBITS */
@@ -172,7 +170,7 @@ DECLARE_FD_DUMP_PROTOTYPE(fd_conf_dump)
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "          - Private key .. : %s\n", fd_g_config->cnf_sec_data.key_file ?: "(NONE)"), return NULL);
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "          - CA (trust) ... : %s (%d certs)\n", fd_g_config->cnf_sec_data.ca_file ?: "(none)", fd_g_config->cnf_sec_data.ca_file_nr), return NULL);
 	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "          - CRL .......... : %s\n", fd_g_config->cnf_sec_data.crl_file ?: "(none)"), return NULL);
-	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "          - Priority ..... : %s\n", fd_g_config->cnf_sec_data.prio_string ?: "(default: '" GNUTLS_DEFAULT_PRIORITY "')"), return NULL);
+	CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "          - Priority ..... : %s\n", fd_g_config->cnf_sec_data.prio_string ?: FD_TLS_DEFAULT_PRIORITY), return NULL);
 	if (fd_g_config->cnf_sec_data.dh_file) {
 		CHECK_MALLOC_DO( fd_dump_extend( FD_DUMP_STD_PARAMS, "          - DH file ...... : %s\n", fd_g_config->cnf_sec_data.dh_file), return NULL);
 	} else {
@@ -462,12 +460,10 @@ int fd_conf_parse()
 	
 	/* Configure TLS default parameters */
 	if ((!fd_g_config->cnf_sec_data.tls_disabled) && (!fd_g_config->cnf_sec_data.prio_string)) {
-		const char * err_pos = NULL;
-		CHECK_GNUTLS_DO( gnutls_priority_init( 
+		CHECK_GNUTLS_DO( fd_tls_priority_init(
 					&fd_g_config->cnf_sec_data.prio_cache,
-					GNUTLS_DEFAULT_PRIORITY,
-					&err_pos),
-				 { TRACE_ERROR("Error in priority string at position : %s", err_pos); return EINVAL; } );
+					NULL),
+				 return EINVAL );
 	}
 	
 	/* Verify that our certificate is valid -- otherwise remote peers will reject it */

@@ -55,6 +55,7 @@
 %{
 #include "fdcore-internal.h"
 #include "discovery_config.h"
+#include "tls_policy.h"
 #include <freeDiameter/discovery.h>
 #include <limits.h>
 #include "fdd.tab.h"	/* bug : bison does not define the YYLTYPE before including this block, so... */
@@ -1047,14 +1048,11 @@ tls_crl:		TLS_CRL '=' QSTRING ';'
 			
 tls_prio:		TLS_PRIO '=' QSTRING ';'
 			{
-				const char * err_pos = NULL;
 				conf->cnf_sec_data.prio_string = $3;
-				CHECK_GNUTLS_DO( gnutls_priority_init( 
+				CHECK_GNUTLS_DO( fd_tls_priority_init(
 							&conf->cnf_sec_data.prio_cache,
-							conf->cnf_sec_data.prio_string,
-							&err_pos),
+							conf->cnf_sec_data.prio_string),
 						{ yyerror (&yylloc, conf, "Error setting Priority parameter.");
-						  TRACE_ERROR("Error at position : %s", err_pos);
 						  YYERROR; } );
 			}
 			;

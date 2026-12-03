@@ -35,12 +35,10 @@
 
 #include "fdcore-internal.h"
 #include "cnxctx.h"
+#include "tls_policy.h"
 #ifdef ENABLE_DTLS_SCTP
 #include <gnutls/dtls.h>
 #include <netinet/sctp.h>
-#ifndef GNUTLS_DEFAULT_PRIORITY
-#define GNUTLS_DEFAULT_PRIORITY "NORMAL"
-#endif
 #endif
 
 #include <net/if.h>
@@ -1241,19 +1239,13 @@ int fd_tls_prepare(gnutls_session_t * session, int mode, int dtls, char * priori
 	/* Set the algorithm suite */
 #ifdef ENABLE_DTLS_SCTP
 	if (dtls) {
-		const char *base = priority ?: fd_g_config->cnf_sec_data.prio_string ?: GNUTLS_DEFAULT_PRIORITY;
-		const char *suffix = ":-VERS-DTLS1.0:-VERS-DTLS0.9";
-		char *effective = malloc(strlen(base) + strlen(suffix) + 1);
+		gnutls_priority_t cache;
 		int ret;
-		if (!effective) {
-			gnutls_deinit(*session);
-			*session = NULL;
-			LOG_E("Allocating DTLS/SCTP priority string failed.");
-			return ENOMEM;
+		ret = fd_tls_priority_init(&cache, priority ?: fd_g_config->cnf_sec_data.prio_string);
+		if (ret >= 0) {
+			ret = gnutls_priority_set(*session, cache);
+			gnutls_priority_deinit(cache);
 		}
-		sprintf(effective, "%s%s", base, suffix);
-		ret = gnutls_priority_set_direct(*session, effective, NULL);
-		free(effective);
 		if (ret < 0) {
 			LOG_E("Invalid DTLS/SCTP priorities: %s", gnutls_strerror(ret));
 			gnutls_deinit(*session);
@@ -1265,10 +1257,14 @@ int fd_tls_prepare(gnutls_session_t * session, int mode, int dtls, char * priori
 	} else
 #endif
 	if (priority) {
-		const char * errorpos;
-		CHECK_GNUTLS_DO( gnutls_priority_set_direct( *session, priority, &errorpos ),
-			{ TRACE_DEBUG(INFO, "Error in priority string '%s' at position: '%s'", priority, errorpos);
-			  gnutls_deinit(*session); *session = NULL; return EINVAL; } );
+		gnutls_priority_t cache;
+		int ret = fd_tls_priority_init(&cache, priority);
+		if (ret >= 0) {
+			ret = gnutls_priority_set(*session, cache);
+			gnutls_priority_deinit(cache);
+		}
+		CHECK_GNUTLS_DO(ret,
+			{ gnutls_deinit(*session); *session = NULL; return EINVAL; } );
 	} else {
 		CHECK_GNUTLS_DO( gnutls_priority_set( *session, fd_g_config->cnf_sec_data.prio_cache ),
 			{ gnutls_deinit(*session); *session = NULL; return EINVAL; } );
@@ -1834,6 +1830,13 @@ int fd_cnx_handshake(struct cnxctx * conn, int mode, int algo, char * priority, 
 	}
 
 	/* Multi-stream TLS: handshake other streams as well */
+	{
+		char *description = gnutls_session_get_desc(conn->cc_tls_para.session);
+		LOG_N("TLS negotiated with %s: %s", conn->cc_remid,
+		      description ? description : "(description unavailable)");
+		gnutls_free(description);
+	}
+
 	if ((!dtls) && (conn->cc_sctp_para.pairs > 1)) {
 #ifndef DISABLE_SCTP
 		/* Start reading the messages from the master session. That way, if the remote peer closed, we are not stuck inside handshake */

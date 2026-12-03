@@ -22,6 +22,7 @@ unless explicitly enabled.
 | `testpeers` | Peer creation, identity lookup, forced-disconnect peer lifetime, and opt-in loopback listener configuration and filtering. |
 | `test_peer_failures` | Injected clock failures in peer timers and expiry updates, expiry-list locking during peer destruction (including a concurrent expiry-thread stress case), TCP socket cleanup after a socket-option failure, and message cleanup when an OPEN state transition fails. It does not establish a connection. |
 | `test_tls_list_failures` | With mocked GnuTLS imports and insertion counts, checks that CA and CRL configuration rejects incomplete or failed trust-list insertion. It does not verify actual certificates or CRLs. |
+| `test_tls_policy` | Checks TLS 1.3-first defaults with a TLS/DTLS 1.2 minimum, acceptance and warnings for explicit legacy priorities, and invalid-priority rejection through the real session-preparation path. |
 | `testdict` | Dictionary objects, searches, rules, and deletion. |
 | `testmesg` | Message and AVP construction, serialization, parsing, dictionary and rule validation, and answers. |
 | `testmesg_stress` | Repeated message construction, parsing, answer creation, and serialization. |
@@ -54,6 +55,45 @@ response with a payload longer than its EAP Length field and a truncated
 EAP-MD5 response. See [database tests](../tests/README.database) for
 prerequisites; memory-safety regressions are only detected in a build with
 AddressSanitizer.
+
+## TLS, PQC and EAP-TLS method tests
+
+Building `app_diameap` and `eap_tls` registers `test_eap_tls` and requires
+Python 3.6+ and OpenSSL. It loads the real EAP method plugin, uses an
+in-memory GnuTLS client, and stubs only the database account lookup. It
+checks default TLS 1.3/TLS 1.2 fallback and explicitly configured TLS 1.1 with
+a warning, fragmented flights, premature/invalid responses,
+revoked and unauthorized/prefix-mismatched client certificates, and rejection
+of TLS 1.3 without current, correctly signed issuer CRL coverage. Client and
+server must derive identical MSK/EMSK; TLS 1.3 additionally requires encrypted
+success, an anonymous-to-authenticated identity transition and the correct
+65-byte EAP Session-Id. Keys cannot be exported before authenticated success.
+
+The policy test and the EAP TLS 1.1 subprocess use an empty, process-local
+GnuTLS system-priority file to exercise legacy support independently of host
+policy. This does not change host configuration or weaken daemon defaults.
+These legacy checks require GnuTLS built with the corresponding protocols;
+normal daemon overrides still respect system crypto policy.
+
+`BUILD_PQC_TESTS=ON` additionally requires `test_app`, PQC-capable GnuTLS and
+OpenSSL >= 3.5. `test_pqc_mldsa87` uses ML-DSA-87 CA/endpoint certificates
+with classical X25519; `test_pqc_hybrid` uses the same signatures with
+X25519+ML-KEM-768. Each requires two real Diameter peers to negotiate the
+specified TLS 1.3 signature/group and echo requests both ways, then runs the
+EAP method checks with separate PQC credentials. There are no capability
+skips or classical substitutions in these profiles. EAP tests exercise the
+method boundary, not database-backed Diameter EAP messages, resumption,
+online OCSP, composite signatures or DTLS PQC.
+
+Composite certificate and handshake support is blocked by the tested
+GnuTLS dependency. No composite test is registered or claimed as passing;
+the [PQC guide](pqc.md) records the prerequisites and acceptance checks.
+
+The [PQC guide](pqc.md) includes prerequisites, runnable examples and a
+database-backed deployment recipe that is not itself covered end-to-end.
+CI runs the four focused crypto tests in a Fedora container, replacing the
+redundant TLS/TCP multi-peer matrix entry with DTLS enabled but SCTP unused.
+The other TCP, SCTP, DTLS and SCTP-AUTH matrix entries are retained.
 
 ## Opt-in multi-peer plan
 

@@ -36,7 +36,7 @@ def free_ports(count, sctp):
             sock.close()
 
 
-def create_tls_credentials(directory, openssl, identities):
+def create_tls_credentials(directory, openssl, identities, key_type="rsa:2048"):
     ca_config = directory / "ca.cnf"
     ca_config.write_text(
         "[req]\nprompt = no\ndistinguished_name = dn\nx509_extensions = ca\n"
@@ -55,7 +55,8 @@ def create_tls_credentials(directory, openssl, identities):
         if result.returncode:
             raise RuntimeError("openssl failed: " + result.stderr.decode(errors="replace"))
 
-    run("req", "-new", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
+    digest = [] if key_type == "ML-DSA-87" else ["-sha256"]
+    run("req", "-new", "-x509", "-newkey", key_type, "-nodes", *digest,
         "-days", "2", "-config", str(ca_config), "-keyout", str(ca_key),
         "-out", str(ca_cert))
     credentials = []
@@ -66,21 +67,44 @@ def create_tls_credentials(directory, openssl, identities):
         extensions = directory / ("peer%d.cnf" % (index + 1))
         extensions.write_text(
             "[peer]\nbasicConstraints = critical,CA:FALSE\n"
-            "keyUsage = critical,digitalSignature,keyEncipherment\n"
-            "extendedKeyUsage = serverAuth,clientAuth\nsubjectAltName = DNS:%s\n" % identity
+            "keyUsage = critical,%s\n"
+            "extendedKeyUsage = serverAuth,clientAuth\nsubjectAltName = DNS:%s\n"
+            % ("digitalSignature" if key_type == "ML-DSA-87"
+               else "digitalSignature,keyEncipherment", identity)
         )
-        run("req", "-new", "-newkey", "rsa:2048", "-nodes", "-sha256",
+        run("req", "-new", "-newkey", key_type, "-nodes", *digest,
             "-subj", "/CN=" + identity, "-keyout", str(key), "-out", str(csr))
         run("x509", "-req", "-in", str(csr), "-CA", str(ca_cert), "-CAkey",
-            str(ca_key), "-set_serial", str(index + 1), "-days", "2", "-sha256",
+            str(ca_key), "-set_serial", str(index + 1), "-days", "2", *digest,
             "-extfile", str(extensions), "-extensions", "peer", "-out", str(cert))
         credentials.append((cert, key))
     return ca_cert, credentials
 
 
+def create_tls_crl(directory, openssl, revoked=()):
+    (directory / "index.txt").write_text("")
+    (directory / "crlnumber").write_text("01\n")
+    config = directory / "crl.cnf"
+    config.write_text(
+        "[ca]\ndefault_ca = issuer\n[issuer]\n"
+        "database = %s\ncertificate = %s\nprivate_key = %s\n"
+        "crlnumber = %s\ndefault_crl_days = 1\ndefault_md = default\n"
+        % (directory / "index.txt", directory / "ca.pem", directory / "ca.key",
+           directory / "crlnumber")
+    )
+    for certificate in revoked:
+        subprocess.run([openssl, "ca", "-batch", "-config", str(config),
+                        "-revoke", str(certificate)], check=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    crl = directory / "ca.crl"
+    subprocess.run([openssl, "ca", "-gencrl", "-config", str(config), "-out", str(crl)],
+                   check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    return crl
+
+
 class Peers:
     def __init__(self, daemon, directory, count, links, tls=False, sctp=False, openssl=None,
-                 dtls=False):
+                 dtls=False, key_type="rsa:2048"):
         if count < 1:
             raise ValueError("peer count must be positive")
         self.identities = tuple("peer%d.localdomain" % (index + 1) for index in range(count))
@@ -103,7 +127,7 @@ class Peers:
             if not openssl:
                 raise ValueError("TLS scenarios require an openssl executable")
             self.ca_cert, self.credentials = create_tls_credentials(directory, openssl,
-                                                                     self.identities)
+                                                                     self.identities, key_type)
         self.processes = {}
         self.start_order = []
         self.logs = {}

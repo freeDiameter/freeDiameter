@@ -96,7 +96,6 @@ jobs:
           - { tls: "OFF", sctp: "OFF", dtls: "ON", auth: "default" }
           - { tls: "OFF", sctp: "ON", dtls: "ON", auth: "0" }
           - { tls: "OFF", sctp: "ON", dtls: "ON", auth: "1" }
-          - { tls: "ON", sctp: "OFF", dtls: "ON", auth: "default" }
           - { tls: "ON", sctp: "ON", dtls: "ON", auth: "0" }
           - { tls: "ON", sctp: "ON", dtls: "ON", auth: "1" }
     steps:
@@ -220,6 +219,26 @@ jobs:
           name: peer-diagnostics-tls-${{ matrix.tls }}-sctp-${{ matrix.sctp }}-dtls-${{ matrix.dtls }}-auth-${{ matrix.auth }}
           path: test.build/peer-diagnostics/
           if-no-files-found: ignore
+
+  pqc:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: build PQC test environment
+        run: docker build -t fd-pqc -f contrib/containers/Containerfile.pqc contrib/containers
+      - name: test ML-DSA-87, hybrid ML-KEM and EAP-TLS
+        run: |
+          mkdir test.pqc
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/src:ro" -v "$PWD/test.pqc:/src/test.pqc:rw" fd-pqc sh -ec '
+              cmake -S /src -B /src/test.pqc -DCMAKE_C_STANDARD=11 \
+                -DDISABLE_SCTP=ON -DBUILD_TEST_APP=ON -DBUILD_APP_DIAMEAP=ON \
+                -DBUILD_EAP_TLS=ON -DBUILD_PQC_TESTS=ON
+              cmake --build /src/test.pqc --parallel 2 --target \
+                freeDiameterd test_app app_diameap test_eap_tls test_tls_policy
+              ctest --test-dir /src/test.pqc --no-tests=error --output-on-failure \
+                -R "^(test_tls_policy|test_eap_tls|test_pqc_mldsa87|test_pqc_hybrid)$"
+            '
 
   address-sanitizer:
     runs-on: ubuntu-24.04

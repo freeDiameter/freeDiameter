@@ -1,3 +1,19 @@
+freediameter (2.0.1) UNRELEASED; urgency=low
+
+  * Prefer TLS 1.3, with TLS/DTLS 1.2 fallback, and warn when explicit
+    priorities enable older protocols.
+  * Upgrade EAP-TLS for TLS 1.3 and RFC 9190, including certificate
+    verification, protected success and key derivation.
+  * Add ML-DSA-87 and hybrid X25519+ML-KEM-768 testbeds and CI coverage.
+    Native PQC requires a newer, suitably enabled GnuTLS installation.
+  * Require GnuTLS 3.6.5 or later for building, correct the GnuTLS
+    development-package dependency, and declare pkg-config for dependency
+    discovery.
+  * Enable the EAP-TLS method in the EAP server package and ship the CMake
+    package configuration in freediameter-dev.
+
+ -- Sebastien Decugis <sdecugis@freediameter.net>  Thu, 03 Dec 2026 10:33:09 +0100
+
 freediameter (2.0.0) RELEASED; urgency=low
 
   * Upgrade notes:

@@ -157,6 +157,8 @@ struct eap_state_machine
 	struct eap_user user;
 
 	/* Short-Term (Not Maintained between exchanged Diameter EAP messages)*/
+	u8 key_name[65];
+	size_t key_name_length;
 	boolean rxResp;
 	int respId;
 	eap_type respMethod;

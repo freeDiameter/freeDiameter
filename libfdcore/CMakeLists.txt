@@ -14,6 +14,7 @@ SET(FDCORE_SRC
 	fdcore-internal.h
 	apps.c
 	cnxctx.h
+	tls_policy.h
 	config.c
 	core.c
 	discovery.c

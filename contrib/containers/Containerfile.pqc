@@ -1,0 +1,8 @@
+FROM docker.io/library/fedora:44
+
+RUN dnf install -y --setopt=install_weak_deps=False \
+    bison cmake flex gcc gcc-c++ git gnutls-devel libgcrypt-devel libidn2-devel \
+    make mariadb-connector-c-devel openssl pkgconf-pkg-config python3 && \
+    dnf clean all
+
+WORKDIR /src

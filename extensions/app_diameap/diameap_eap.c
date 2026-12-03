@@ -457,6 +457,7 @@ int diameap_eap_statemachine(struct eap_state_machine * eap_sm,
 						eap_i->aaaEapMSKLength = 0;
 						eap_i->aaaEapEMSKLength = 0;
 						eap_i->aaaEapKeyAvailable = FALSE;
+						eap_sm->user.success = FALSE;
 					}
 					else
 					{

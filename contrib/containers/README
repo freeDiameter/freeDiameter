@@ -1,6 +1,11 @@
 Local container build and test environment
 ==========================================
 
+For the smaller Fedora-based ML-DSA-87, hybrid ML-KEM and EAP-TLS 1.3
+testbed, see [the PQC guide](../../doc/pqc.md) and
+[Containerfile.pqc](Containerfile.pqc). It does not need database servers
+or host SCTP configuration.
+
 This image contains the Ubuntu 24.04 CI build dependencies and the additional
 libraries for optional extensions, including a pinned json-schema source
 revision, PostgreSQL and MariaDB. Image creation requires network access to

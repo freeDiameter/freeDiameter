@@ -135,7 +135,7 @@ def scenario(daemon, test_app, acl, routing, fixture, openssl, directory, mode, 
                 if "has an unexpected Origin-Realm" not in peers.text(0):
                     raise AssertionError("Origin-Realm restriction was not exercised")
             elif rejection == "priority":
-                if "gnutls_priority_set_direct" not in peers.text(0):
+                if "Invalid TLS priorities" not in peers.text(0):
                     raise AssertionError("TLS priority override was not exercised")
             elif "fd_cnx_verify_discovery" not in peers.text(0):
                 raise AssertionError("certificate domain validation was not exercised")
