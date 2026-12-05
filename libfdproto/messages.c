@@ -622,6 +622,7 @@ int fd_msg_search_avp ( msg_or_avp * reference, struct dict_object * what, struc
 	struct avp * nextavp;
 	struct dict_avp_data 	dictdata;
 	enum dict_object_type 	dicttype;
+	struct dictionary * dict;
 	
 	TRACE_ENTRY("%p %p %p", reference, what, avp);
 	
@@ -630,13 +631,22 @@ int fd_msg_search_avp ( msg_or_avp * reference, struct dict_object * what, struc
 	CHECK_PARAMS( (fd_dict_gettype(what, &dicttype) == 0) && (dicttype == DICT_AVP) );
 	CHECK_FCT(  fd_dict_getval(what, &dictdata)  );
 	
+	CHECK_FCT( fd_dict_getdict( what, &dict) );
+	
 	/* Loop on all top AVPs in message or AVP */
 	CHECK_FCT(  fd_msg_browse(reference, MSG_BRW_FIRST_CHILD, (void *)&nextavp, NULL)  );
 	while (nextavp) {
 		
 		if ( (nextavp->avp_public.avp_code   == dictdata.avp_code)
-		  && (nextavp->avp_public.avp_vendor == dictdata.avp_vendor) ) /* always 0 if no V flag */
-			break;
+		  && (nextavp->avp_public.avp_vendor == dictdata.avp_vendor) ) { /* always 0 if no V flag */
+			/* Resolve the AVP. An AVP whose code and vendor match "what" may still not
+			 * resolve against the dictionary (e.g. the V flag is set with Vendor-Id 0,
+			 * or its length is invalid for the type). It then has no model and no
+			 * value (avp_value == NULL), so it must not be returned as a match. */
+			CHECK_FCT_DO( fd_msg_parse_dict( nextavp, dict, NULL ), /* nothing */ );
+			if (nextavp->avp_model)
+				break;
+		}
 		
 		/* Otherwise move to next AVP in the message or AVP */
 		CHECK_FCT( fd_msg_browse(nextavp, MSG_BRW_NEXT, (void *)&nextavp, NULL) );
@@ -644,12 +654,6 @@ int fd_msg_search_avp ( msg_or_avp * reference, struct dict_object * what, struc
 	
 	if (avp)
 		*avp = nextavp;
-	
-	if (avp && nextavp) {
-		struct dictionary * dict;
-		CHECK_FCT( fd_dict_getdict( what, &dict) );
-		CHECK_FCT_DO( fd_msg_parse_dict( nextavp, dict, NULL ), /* nothing */ );
-	}
 	
 	if (avp || nextavp)
 		return 0;
