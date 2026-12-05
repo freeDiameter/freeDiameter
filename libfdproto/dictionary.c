@@ -471,6 +471,30 @@ static int order_rule_by_avpvc ( struct dict_object *o1, struct dict_object *o2 
 		?: ORDER_scalar(o1->data.rule.rule_avp->data.avp.avp_code, o2->data.rule.rule_avp->data.avp.avp_code) ;
 }
 
+/* fd_list_insert_ordered() takes a generic comparison callback,
+ * int (*)(void *, void *).  The order_* helpers above are typed for
+ * struct dict_object *.  Calling them through a cast to the generic type is
+ * undefined behaviour and is diagnosed by -fsanitize=function, so use these
+ * adapters with the exact callback signature instead. */
+#define ORDER_ADAPTER( name ) \
+	static int name##_adapter(void *p1, void *p2) \
+	{ \
+		return name(p1, p2); \
+	}
+
+ORDER_ADAPTER(order_vendor_by_id)
+ORDER_ADAPTER(order_appli_by_id)
+ORDER_ADAPTER(order_type_by_name)
+ORDER_ADAPTER(order_enum_by_name)
+ORDER_ADAPTER(order_enum_by_val)
+ORDER_ADAPTER(order_avp_by_code)
+ORDER_ADAPTER(order_avp_by_name)
+ORDER_ADAPTER(order_cmd_by_codefl)
+ORDER_ADAPTER(order_cmd_by_name)
+ORDER_ADAPTER(order_rule_by_avpvc)
+
+#undef ORDER_ADAPTER
+
 /*******************************************************************************************************/
 /*******************************************************************************************************/
 /*                                                                                                     */
@@ -1603,32 +1627,32 @@ int fd_dict_new ( struct dictionary * dict, enum dict_object_type type, void * d
 	switch (type) {
 		case DICT_VENDOR:
 			/* A vendor object is linked in the g_dict_vendors.list[0], by their id */
-			ret = fd_list_insert_ordered ( &dict->dict_vendors.list[0], &new->list[0], (int (*)(void*, void *))order_vendor_by_id, (void **)&locref );
+			ret = fd_list_insert_ordered ( &dict->dict_vendors.list[0], &new->list[0], order_vendor_by_id_adapter, (void **)&locref );
 			if (ret)
 				goto error_unlock;
 			break;
 
 		case DICT_APPLICATION:
 			/* An application object is linked in the g_dict_applciations.list[0], by their id */
-			ret = fd_list_insert_ordered ( &dict->dict_applications.list[0], &new->list[0], (int (*)(void*, void *))order_appli_by_id, (void **)&locref );
+			ret = fd_list_insert_ordered ( &dict->dict_applications.list[0], &new->list[0], order_appli_by_id_adapter, (void **)&locref );
 			if (ret)
 				goto error_unlock;
 			break;
 
 		case DICT_TYPE:
 			/* A type object is linked in g_list_types by its name */
-			ret = fd_list_insert_ordered ( &dict->dict_types, &new->list[0], (int (*)(void*, void *))order_type_by_name, (void **)&locref );
+			ret = fd_list_insert_ordered ( &dict->dict_types, &new->list[0], order_type_by_name_adapter, (void **)&locref );
 			if (ret)
 				goto error_unlock;
 			break;
 
 		case DICT_ENUMVAL:
 			/* A type_enum object is linked in it's parent 'type' object lists 1 and 2 by its name and values */
-			ret = fd_list_insert_ordered ( &parent->list[1], &new->list[0], (int (*)(void*, void *))order_enum_by_name, (void **)&locref );
+			ret = fd_list_insert_ordered ( &parent->list[1], &new->list[0], order_enum_by_name_adapter, (void **)&locref );
 			if (ret)
 				goto error_unlock;
 
-			ret = fd_list_insert_ordered ( &parent->list[2], &new->list[1], (int (*)(void*, void *))order_enum_by_val, (void **)&locref );
+			ret = fd_list_insert_ordered ( &parent->list[2], &new->list[1], order_enum_by_val_adapter, (void **)&locref );
 			if (ret) {
 				fd_list_unlink(&new->list[0]);
 				goto error_unlock;
@@ -1637,11 +1661,11 @@ int fd_dict_new ( struct dictionary * dict, enum dict_object_type type, void * d
 
 		case DICT_AVP:
 			/* An avp object is linked in lists 1 and 2 of its vendor, by code and name */
-			ret = fd_list_insert_ordered ( &vendor->list[1], &new->list[0], (int (*)(void*, void *))order_avp_by_code, (void **)&locref );
+			ret = fd_list_insert_ordered ( &vendor->list[1], &new->list[0], order_avp_by_code_adapter, (void **)&locref );
 			if (ret)
 				goto error_unlock;
 
-			ret = fd_list_insert_ordered ( &vendor->list[2], &new->list[1], (int (*)(void*, void *))order_avp_by_name, (void **)&locref );
+			ret = fd_list_insert_ordered ( &vendor->list[2], &new->list[1], order_avp_by_name_adapter, (void **)&locref );
 			if (ret) {
 				fd_list_unlink(&new->list[0]);
 				goto error_unlock;
@@ -1650,11 +1674,11 @@ int fd_dict_new ( struct dictionary * dict, enum dict_object_type type, void * d
 
 		case DICT_COMMAND:
 			/* A command object is linked in g_list_cmd_name and g_list_cmd_code by its name and code */
-			ret = fd_list_insert_ordered ( &dict->dict_cmd_code, &new->list[1], (int (*)(void*, void *))order_cmd_by_codefl, (void **)&locref );
+			ret = fd_list_insert_ordered ( &dict->dict_cmd_code, &new->list[1], order_cmd_by_codefl_adapter, (void **)&locref );
 			if (ret)
 				goto error_unlock;
 
-			ret = fd_list_insert_ordered ( &dict->dict_cmd_name, &new->list[0], (int (*)(void*, void *))order_cmd_by_name, (void **)&locref );
+			ret = fd_list_insert_ordered ( &dict->dict_cmd_name, &new->list[0], order_cmd_by_name_adapter, (void **)&locref );
 			if (ret) {
 				fd_list_unlink(&new->list[1]);
 				goto error_unlock;
@@ -1663,7 +1687,7 @@ int fd_dict_new ( struct dictionary * dict, enum dict_object_type type, void * d
 
 		case DICT_RULE:
 			/* A rule object is linked in list[2] of its parent command or AVP by the name of the AVP it refers */
-			ret = fd_list_insert_ordered ( &parent->list[2], &new->list[0], (int (*)(void*, void *))order_rule_by_avpvc, (void **)&locref );
+			ret = fd_list_insert_ordered ( &parent->list[2], &new->list[0], order_rule_by_avpvc_adapter, (void **)&locref );
 			if (ret)
 				goto error_unlock;
 			break;
