@@ -36,6 +36,7 @@
 #include "fdproto-internal.h"
 #include "dictionary-internal.h"
 #include <inttypes.h>
+#include <stddef.h>
 
 /* Names of the base types */
 const char * type_base_name[] = { /* must keep in sync with dict_avp_basetype */
@@ -668,7 +669,7 @@ in the local context where they are called. They are meant to be called only fro
 	if (result) {										\
 		/* this is similar to the "container_of" */					\
 		*result = (struct dict_object *)((char *)(__what->list[what_list_nr].head) - 	\
-		   		(size_t)&(((struct dict_object *)0)->list[sentinel_list_nr]));	\
+		   		offsetof(struct dict_object, list[sentinel_list_nr]));	\
 	}											\
 }
 
