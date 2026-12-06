@@ -100,6 +100,7 @@ struct avp {
 	size_t			 avp_rawlen;		/* The length of the raw buffer. */
 	union avp_value		 avp_storage;		/* To avoid many alloc/free, store the integer values here and set avp_public.avp_data to &storage */
 	int			 avp_mustfreeos;	/* 1 if an octetstring is malloc'd in avp_storage and must be freed. */
+	int			 avp_parse_err;		/* If not 0, interpreting the value against avp_model failed with this error; returned again by later parses. */
 };
 
 /* Macro to compute the AVP header size */
@@ -622,6 +623,7 @@ int fd_msg_search_avp ( msg_or_avp * reference, struct dict_object * what, struc
 	struct avp * nextavp;
 	struct dict_avp_data 	dictdata;
 	enum dict_object_type 	dicttype;
+	struct dictionary * dict;
 	
 	TRACE_ENTRY("%p %p %p", reference, what, avp);
 	
@@ -630,13 +632,23 @@ int fd_msg_search_avp ( msg_or_avp * reference, struct dict_object * what, struc
 	CHECK_PARAMS( (fd_dict_gettype(what, &dicttype) == 0) && (dicttype == DICT_AVP) );
 	CHECK_FCT(  fd_dict_getval(what, &dictdata)  );
 	
+	CHECK_FCT( fd_dict_getdict( what, &dict) );
+	
 	/* Loop on all top AVPs in message or AVP */
 	CHECK_FCT(  fd_msg_browse(reference, MSG_BRW_FIRST_CHILD, (void *)&nextavp, NULL)  );
 	while (nextavp) {
 		
 		if ( (nextavp->avp_public.avp_code   == dictdata.avp_code)
-		  && (nextavp->avp_public.avp_vendor == dictdata.avp_vendor) ) /* always 0 if no V flag */
-			break;
+		  && (nextavp->avp_public.avp_vendor == dictdata.avp_vendor) ) { /* always 0 if no V flag */
+			/* Resolve the AVP. An AVP whose code and vendor match "what" may still be
+			 * invalid: it may not resolve against the dictionary (e.g. the V flag is set
+			 * with Vendor-Id 0), its length may be wrong for its type, its value may fail
+			 * the derived type check, or (grouped) one of its children may be invalid.
+			 * Such an AVP must not be returned as a match. A valid grouped AVP is still
+			 * returned; its avp_value is NULL by design. */
+			if ((fd_msg_parse_dict( nextavp, dict, NULL ) == 0) && (nextavp->avp_model != NULL))
+				break;
+		}
 		
 		/* Otherwise move to next AVP in the message or AVP */
 		CHECK_FCT( fd_msg_browse(nextavp, MSG_BRW_NEXT, (void *)&nextavp, NULL) );
@@ -644,12 +656,6 @@ int fd_msg_search_avp ( msg_or_avp * reference, struct dict_object * what, struc
 	
 	if (avp)
 		*avp = nextavp;
-	
-	if (avp && nextavp) {
-		struct dictionary * dict;
-		CHECK_FCT( fd_dict_getdict( what, &dict) );
-		CHECK_FCT_DO( fd_msg_parse_dict( nextavp, dict, NULL ), /* nothing */ );
-	}
 	
 	if (avp || nextavp)
 		return 0;
@@ -1634,6 +1640,7 @@ int fd_msg_avp_setvalue ( struct avp *avp, union avp_value *value )
 	}
 	
 	memset(&avp->avp_storage, 0, sizeof(union avp_value));
+	avp->avp_parse_err = 0;
 	
 	/* If the request was to delete a value: */
 	if (!value) {
@@ -1731,6 +1738,7 @@ int fd_msg_avp_value_encode ( void *data, struct avp *avp )
 	}
 	avp->avp_public.avp_value = NULL;
 	memset(&avp->avp_storage, 0, sizeof(union avp_value));
+	avp->avp_parse_err = 0;
 	
 	/* Now call the type's callback to encode the data */
 	CHECK_FCT(  (*type_data.type_encode)(data, &avp->avp_storage)  );
@@ -2153,11 +2161,20 @@ static int parsedict_do_avp(struct dictionary * dict, struct avp * avp, int mand
 		CHECK_FCT(  fd_dict_getval(avp->avp_model, &dictdata)  );
 
 		if ( avp->avp_public.avp_code == dictdata.avp_code  ) {
+			/* If interpreting the value failed before, fail again the same way */
+			if (avp->avp_parse_err) {
+				if (error_info) {
+					error_info->pei_errcode = "DIAMETER_INVALID_AVP_VALUE";
+					error_info->pei_avp = avp;
+				}
+				return avp->avp_parse_err;
+			}
 			/* Ok then just process the children if any */
 			return parsedict_do_chain(dict, &avp->avp_chain.children, mandatory && (avp->avp_public.avp_flags & AVP_FLAG_MANDATORY), error_info, depth + 1);
 		} else {
 			/* We just erase the old model */
 			avp->avp_model = NULL;
+			avp->avp_parse_err = 0;
 		}
 	}
 
@@ -2271,6 +2288,7 @@ static int parsedict_do_avp(struct dictionary * dict, struct avp * avp, int mand
 						error_info->pei_message = error_message;
 					}
 					avp->avp_source = source;
+					avp->avp_parse_err = ret;
 					return ret;
 				}  );
 			
@@ -2286,6 +2304,7 @@ static int parsedict_do_avp(struct dictionary * dict, struct avp * avp, int mand
 						error_info->pei_avp = avp;
 					}
 					avp->avp_source = source;
+					avp->avp_parse_err = EBADMSG;
 					return EBADMSG;
 				} );
 			avp->avp_storage.os.len = avp->avp_public.avp_len - GETAVPHDRSZ( avp->avp_public.avp_flags );
@@ -2344,6 +2363,9 @@ static int parsedict_do_avp(struct dictionary * dict, struct avp * avp, int mand
 					LOG_E("Invalid AVP: %s", buf);
 					free(buf);
 				}
+				/* avp_value stays NULL. Remember the failure so that a later parse
+				 * (for example from fd_msg_search_avp) does not report this AVP as valid. */
+				avp->avp_parse_err = ret;
 				return ret; /* should we just return EBADMSG? */
 			}
 		}
