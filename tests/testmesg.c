@@ -51,6 +51,40 @@ static void test_pmd_fini(struct fd_hook_permsgdata *pmd)
 }
 
 /* Main test routine */
+/* Helpers for the fd_msg_search_avp() regression tests: build raw AVPs and wrap
+ * them in a Test-Command-Request (code 73573, application 73566). */
+static size_t put_avp(unsigned char * b, uint32_t code, uint8_t flags, int with_vendor_field,
+			uint32_t vendor, const void * data, size_t len)
+{
+	size_t hdr = with_vendor_field ? 12 : 8;
+	size_t avplen = hdr + len;
+	b[0] = code >> 24; b[1] = code >> 16; b[2] = code >> 8; b[3] = code;
+	b[4] = flags;
+	b[5] = avplen >> 16; b[6] = avplen >> 8; b[7] = avplen;
+	if (with_vendor_field) {
+		b[8] = vendor >> 24; b[9] = vendor >> 16; b[10] = vendor >> 8; b[11] = vendor;
+	}
+	if (len)
+		memcpy(b + hdr, data, len);
+	return (avplen + 3) & ~(size_t)3;
+}
+
+static struct msg * search_test_msg(const unsigned char * avps, size_t len)
+{
+	struct msg * m = NULL;
+	size_t total = 20 + len;
+	unsigned char * b = calloc(1, total);
+	CHECK( 1, b ? 1 : 0 );
+	b[0] = 1;
+	b[1] = total >> 16; b[2] = total >> 8; b[3] = total;
+	b[4] = CMD_FLAG_REQUEST;
+	b[5] = 0x01; b[6] = 0x1F; b[7] = 0x65;			/* 73573 */
+	b[8] = 0x00; b[9] = 0x01; b[10] = 0x1F; b[11] = 0x5E;	/* 73566 */
+	memcpy(b + 20, avps, len);
+	CHECK( 0, fd_msg_parse_buffer( &b, total, &m ) );
+	return m;
+}
+
 int main(int argc, char *argv[])
 {
 	struct msg * acr = NULL;
@@ -838,6 +872,115 @@ int main(int argc, char *argv[])
 			/* reinit the msg */
 			CHECK( 0, fd_msg_free ( msg ) );
 				
+		}
+
+		/* fd_msg_search_avp() must not return AVPs that do not parse against the dictionary */
+		{
+			struct dict_object * m_f32, * m_os, * m_os2, * m_grp;
+			struct avp * found;
+			struct avp_hdr * avpdata = NULL;
+			unsigned char avps[256], inner[64];
+			size_t len, ilen;
+			float f = 2.5F;
+			uint32_t f_be;
+			struct msg * m;
+			int i;
+
+			memcpy(&f_be, &f, sizeof(f_be));
+			f_be = htonl(f_be);
+
+			CHECK( 0, fd_dict_search ( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME, "AVP Test - no vendor - f32", &m_f32, ENOENT ) );
+			{
+				struct dict_avp_request req = { 73565, 0, "AVP Test - os" };
+				CHECK( 0, fd_dict_search ( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME_AND_VENDOR, &req, &m_os, ENOENT ) );
+			}
+			{
+				struct dict_avp_request req = { 73565, 0, "AVP Test - os2" };
+				CHECK( 0, fd_dict_search ( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME_AND_VENDOR, &req, &m_os2, ENOENT ) );
+			}
+			{
+				struct dict_avp_request req = { 73565, 0, "AVP Test - grouped" };
+				CHECK( 0, fd_dict_search ( fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME_AND_VENDOR, &req, &m_grp, ENOENT ) );
+			}
+
+			/* 1. V flag set with Vendor-Id 0 on a vendor-less AVP: does not resolve */
+			len = put_avp(avps, 73567, AVP_FLAG_VENDOR, 1, 0, &f_be, 4);
+			m = search_test_msg(avps, len);
+			CHECK( ENOENT, fd_msg_search_avp( m, m_f32, NULL ) );
+			found = (void *)m;
+			CHECK( 0, fd_msg_search_avp( m, m_f32, &found ) );
+			CHECK( NULL, found );
+			CHECK( 0, fd_msg_free( m ) );
+
+			/* 2. Length invalid for the type (Float32 with 2 bytes of data) */
+			len = put_avp(avps, 73567, 0, 0, 0, "ab", 2);
+			m = search_test_msg(avps, len);
+			CHECK( ENOENT, fd_msg_search_avp( m, m_f32, NULL ) );
+			CHECK( 0, fd_msg_free( m ) );
+
+			/* 3. Derived type check fails ("OS test2" needs '@' then '.'); searched twice */
+			len = put_avp(avps, 73575, AVP_FLAG_VENDOR, 1, 73565, "abc", 3);
+			m = search_test_msg(avps, len);
+			for (i = 0; i < 2; i++) {
+				CHECK( ENOENT, fd_msg_search_avp( m, m_os2, NULL ) );
+				found = (void *)m;
+				CHECK( 0, fd_msg_search_avp( m, m_os2, &found ) );
+				CHECK( NULL, found );
+			}
+			/* Parsing the whole message reports the same error every time */
+			CHECK( EBADMSG, fd_msg_parse_dict( m, fd_g_config->cnf_dict, NULL ) );
+			CHECK( EBADMSG, fd_msg_parse_dict( m, fd_g_config->cnf_dict, NULL ) );
+			CHECK( 0, fd_msg_free( m ) );
+
+			/* 4. Grouped AVP with an invalid child is skipped; searched twice */
+			ilen = put_avp(inner, 73575, AVP_FLAG_VENDOR, 1, 73565, "abc", 3);
+			len = put_avp(avps, 73572, AVP_FLAG_VENDOR, 1, 73565, inner, ilen);
+			m = search_test_msg(avps, len);
+			for (i = 0; i < 2; i++) {
+				CHECK( ENOENT, fd_msg_search_avp( m, m_grp, NULL ) );
+			}
+			CHECK( 0, fd_msg_free( m ) );
+
+			/* 5. Valid grouped AVP is returned (its avp_value is NULL by design); searched twice */
+			ilen = put_avp(inner, 73570, AVP_FLAG_VENDOR, 1, 73565, "12345678", 8);
+			len = put_avp(avps, 73572, AVP_FLAG_VENDOR, 1, 73565, inner, ilen);
+			m = search_test_msg(avps, len);
+			for (i = 0; i < 2; i++) {
+				struct avp * child = NULL;
+				found = NULL;
+				CHECK( 0, fd_msg_search_avp( m, m_grp, &found ) );
+				CHECK( 1, found ? 1 : 0 );
+				CHECK( 0, fd_msg_avp_hdr( found, &avpdata ) );
+				CHECK( NULL, avpdata->avp_value );
+				CHECK( 0, fd_msg_search_avp( found, m_os, &child ) );
+				CHECK( 1, child ? 1 : 0 );
+				CHECK( 0, fd_msg_avp_hdr( child, &avpdata ) );
+				CHECK( 8, avpdata->avp_value->os.len );
+				CHECK( 0, memcmp(avpdata->avp_value->os.data, "12345678", 8) );
+			}
+			CHECK( 0, fd_msg_free( m ) );
+
+			/* 6. Invalid AVPs followed by a valid one with the same code and vendor: the valid one is returned */
+			len  = put_avp(avps,       73575, AVP_FLAG_VENDOR, 1, 73565, "abc", 3);
+			len += put_avp(avps + len, 73575, AVP_FLAG_VENDOR, 1, 73565, "a@b.c", 5);
+			len += put_avp(avps + len, 73567, AVP_FLAG_VENDOR, 1, 0, &f_be, 4);
+			len += put_avp(avps + len, 73567, 0, 0, 0, &f_be, 4);
+			m = search_test_msg(avps, len);
+			for (i = 0; i < 2; i++) {
+				found = NULL;
+				CHECK( 0, fd_msg_search_avp( m, m_os2, &found ) );
+				CHECK( 1, found ? 1 : 0 );
+				CHECK( 0, fd_msg_avp_hdr( found, &avpdata ) );
+				CHECK( 5, avpdata->avp_value->os.len );
+				CHECK( 0, memcmp(avpdata->avp_value->os.data, "a@b.c", 5) );
+
+				found = NULL;
+				CHECK( 0, fd_msg_search_avp( m, m_f32, &found ) );
+				CHECK( 1, found ? 1 : 0 );
+				CHECK( 0, fd_msg_avp_hdr( found, &avpdata ) );
+				CHECK( 2.5F, avpdata->avp_value->f32 );
+			}
+			CHECK( 0, fd_msg_free( m ) );
 		}
 		
 		/* Test the msg_parse_dict function */

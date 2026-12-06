@@ -2377,12 +2377,18 @@ int fd_msg_avp_add ( msg_or_avp * reference, enum msg_brw_dir dir, struct avp *a
  *   Search for the first top-level AVP of a given model inside a message or AVP.
  * Note: only the first instance of the AVP is returned by this function.
  * Note: only top-level AVPs are searched, not inside grouped AVPs.
+ * Note: each candidate AVP is parsed against the dictionary (fd_msg_parse_dict). An AVP
+ * whose code and vendor match but that is invalid (it does not resolve to a dictionary
+ * object, its length is wrong for its type, its value fails the derived type check, or
+ * for a grouped AVP one of its children is invalid) is skipped, and the search continues
+ * with the next AVP. A returned AVP therefore has a value, except a grouped AVP, whose
+ * avp_value is always NULL.
  * Use msg_browse if you need more advanced search features.
  *
  * RETURN VALUE:
  *  0      	: The AVP has been found.
  *  EINVAL 	: A parameter is invalid.
- *  ENOENT	: No AVP has been found, and "avp" was NULL (otherwise, *avp is set to NULL and 0 returned).
+ *  ENOENT	: No valid AVP has been found, and "avp" was NULL (otherwise, *avp is set to NULL and 0 returned).
  */
 int fd_msg_search_avp ( msg_or_avp * reference, struct dict_object * what, struct avp ** avp );
 
