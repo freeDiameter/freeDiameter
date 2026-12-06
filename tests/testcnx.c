@@ -2576,6 +2576,15 @@ int main(int argc, char *argv[])
 			free(rcv_buf);
 		} while (ev_code != FDEVP_CNX_MSG_RECV);
 		
+		/* A receiver thread may have picked the previous queue just before the switch: its event must not be lost */
+		CHECK( 0, fd_cnx_event_send_to(server_side, server_side->cc_incoming, FDEVP_CNX_SHUTDOWN, 0, NULL) );
+		CHECK( 0, clock_gettime(CLOCK_REALTIME, &now) );
+		now.tv_sec += 5;
+		do {
+			CHECK( 0, fd_event_timedget(myfifo, &now, ETIMEDOUT, &ev_code, NULL, (void *)&rcv_buf) );
+		} while (ev_code == FDEVP_CNX_EP_CHANGE);
+		CHECK( FDEVP_CNX_SHUTDOWN, ev_code );
+		
 		/* Now close the connection */
 		CHECK( 0, pthread_create(&thr, NULL, destroy_thr, client_side) );
 		fd_cnx_destroy(server_side);

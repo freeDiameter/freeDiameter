@@ -100,7 +100,7 @@ static void * demuxer(void * arg)
 
 			case FDEVP_CNX_EP_CHANGE:
 				/* Send this event to the target queue */
-				CHECK_FCT_DO( fd_event_send( fd_cnx_target_queue(conn), event, bufsz, buf), goto fatal );
+				CHECK_FCT_DO( fd_cnx_event_send(conn, event, bufsz, buf), goto fatal );
 				break;
 
 			case FDEVP_CNX_ERROR:

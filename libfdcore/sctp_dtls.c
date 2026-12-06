@@ -264,7 +264,7 @@ static int read_record(struct cnxctx *conn, struct dtls_record **out, int flags)
 			if (conn->cc_sctp_dtls->handshaking)
 				conn->cc_sctp_dtls->endpoints_changed = 1;
 			else
-				CHECK_FCT(fd_event_send(fd_cnx_target_queue(conn), event, 0, NULL));
+				CHECK_FCT(fd_cnx_event_send(conn, event, 0, NULL));
 			continue;
 		}
 		if (event == FDEVP_CNX_SHUTDOWN)
@@ -499,7 +499,7 @@ int fd_sctp_dtls_handshake_done(struct cnxctx *conn)
 	CHECK_SYS(setsockopt(conn->cc_socket, IPPROTO_SCTP, SCTP_AUTH_DELETE_KEY, &old, sizeof(old)));
 	ctx->handshaking = 0;
 	if (ctx->endpoints_changed)
-		CHECK_FCT(fd_event_send(fd_cnx_target_queue(conn), FDEVP_CNX_EP_CHANGE, 0, NULL));
+		CHECK_FCT(fd_cnx_event_send(conn, FDEVP_CNX_EP_CHANGE, 0, NULL));
 	while (!FD_IS_LIST_EMPTY(&ctx->early)) {
 		struct dtls_record *record = dequeue(conn, &ctx->early);
 		CHECK_FCT(enqueue(conn, &ctx->pending, record));

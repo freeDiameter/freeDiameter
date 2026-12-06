@@ -101,6 +101,8 @@ int  fd_cnx_teststate(struct cnxctx * conn, uint32_t flag);
 void fd_cnx_addstate(struct cnxctx * conn, uint32_t orstate);
 void fd_cnx_setstate(struct cnxctx * conn, uint32_t abstate);
 struct fifo * fd_cnx_target_queue(struct cnxctx * conn);
+int fd_cnx_event_send(struct cnxctx * conn, int code, size_t datasz, void * data);
+int fd_cnx_event_send_to(struct cnxctx * conn, struct fifo * queue, int code, size_t datasz, void * data);
 
 
 /* Socket */

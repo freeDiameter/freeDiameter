@@ -644,6 +644,35 @@ static int cnx_claim_error_report(struct cnxctx * conn)
 	return claimed;
 }
 
+/* Receiver threads pick the target queue, then post to it without holding any lock. If fd_cnx_recv_setaltfifo()
+   switches the queue in between, the event lands in the abandoned queue, which nobody reads anymore. After posting
+   to the initial queue, check whether the target has changed, and forward what is left in the old queue. */
+static void cnx_forward_late_events(struct cnxctx * conn, struct fifo * posted_to)
+{
+	struct fifo * target;
+
+	if (posted_to != conn->cc_incoming)
+		return; /* The switch is one-way: the alternate queue is final. */
+	target = fd_cnx_target_queue(conn);
+	if (target != posted_to)
+		CHECK_FCT_DO( fd_fifo_move(posted_to, target, NULL), /* continue */ );
+}
+
+/* Post an event to the given queue of the connection, which must come from fd_cnx_target_queue() */
+int fd_cnx_event_send_to(struct cnxctx * conn, struct fifo * queue, int code, size_t datasz, void * data)
+{
+	int ret = fd_event_send(queue, code, datasz, data);
+	if (ret == 0)
+		cnx_forward_late_events(conn, queue);
+	return ret;
+}
+
+/* Post an event to the connection's current target queue */
+int fd_cnx_event_send(struct cnxctx * conn, int code, size_t datasz, void * data)
+{
+	return fd_cnx_event_send_to(conn, fd_cnx_target_queue(conn), code, datasz, data);
+}
+
 /* Post the error event without waiting for room: it is sent once per connection, and the
    queue (bounded for cc_incoming) may be full with nobody reading it. */
 static int cnx_send_error_event(struct cnxctx * conn)
@@ -651,11 +680,14 @@ static int cnx_send_error_event(struct cnxctx * conn)
 	struct fd_event * ev;
 	int ret;
 
+	struct fifo * q = fd_cnx_target_queue(conn);
+
 	CHECK_MALLOC( ev = malloc(sizeof(struct fd_event)) );
 	ev->code = FDEVP_CNX_ERROR;
 	ev->size = 0;
 	ev->data = NULL;
-	CHECK_FCT_DO( ret = fd_fifo_post_noblock(fd_cnx_target_queue(conn), (void *)&ev), { free(ev); return ret; } );
+	CHECK_FCT_DO( ret = fd_fifo_post_noblock(q, (void *)&ev), { free(ev); return ret; } );
+	cnx_forward_late_events(conn, q);
 	return 0;
 }
 
@@ -893,7 +925,7 @@ static void * rcvthr_notls_tcp(void * arg)
 		fd_hook_call(HOOK_DATA_RECEIVED, NULL, NULL, &rcv_data, pmdl);
 
 		/* We have received a complete message, pass it to the daemon */
-		CHECK_FCT_DO( fd_event_send( fd_cnx_target_queue(conn), FDEVP_CNX_MSG_RECV, rcv_data.length, rcv_data.buffer),
+		CHECK_FCT_DO( fd_cnx_event_send(conn, FDEVP_CNX_MSG_RECV, rcv_data.length, rcv_data.buffer),
 			{
 				free_rcvdata(&rcv_data);
 				goto fatal;
@@ -950,7 +982,7 @@ static void * rcvthr_notls_sctp(void * arg)
 			CHECK_MALLOC_DO( rcv_data.buffer = fd_cnx_realloc_msg_buffer(rcv_data.buffer, rcv_data.length, &pmdl), goto fatal );
 			fd_hook_call(HOOK_DATA_RECEIVED, NULL, NULL, &rcv_data, pmdl);
 		}
-		CHECK_FCT_DO( fd_event_send( fd_cnx_target_queue(conn), event, rcv_data.length, rcv_data.buffer), goto fatal );
+		CHECK_FCT_DO( fd_cnx_event_send(conn, event, rcv_data.length, rcv_data.buffer), goto fatal );
 
 	} while (conn->cc_loop || (event != FDEVP_CNX_MSG_RECV));
 
@@ -1157,7 +1189,7 @@ int fd_tls_rcvthr_core(struct cnxctx * conn, gnutls_session_t session)
 		fd_hook_call(HOOK_DATA_RECEIVED, NULL, NULL, &rcv_data, pmdl);
 
 		/* We have received a complete message, pass it to the daemon */
-		CHECK_FCT_DO( ret = fd_event_send( fd_cnx_target_queue(conn), FDEVP_CNX_MSG_RECV, rcv_data.length, rcv_data.buffer),
+		CHECK_FCT_DO( ret = fd_cnx_event_send(conn, FDEVP_CNX_MSG_RECV, rcv_data.length, rcv_data.buffer),
 			{
 				free_rcvdata(&rcv_data);
 				CHECK_FCT_DO(fd_core_shutdown(), );
@@ -1238,7 +1270,7 @@ static void *rcvthr_dtls(void *arg)
 		}
 		memcpy(received.buffer, data, length);
 		fd_hook_call(HOOK_DATA_RECEIVED, NULL, NULL, &received, pmdl);
-		CHECK_FCT_DO(fd_event_send(fd_cnx_target_queue(conn), FDEVP_CNX_MSG_RECV,
+		CHECK_FCT_DO(fd_cnx_event_send(conn, FDEVP_CNX_MSG_RECV,
 					  length, received.buffer), {
 			free_rcvdata(&received);
 			break;
@@ -1760,7 +1792,7 @@ int fd_cnx_handshake_sctp_auto(struct cnxctx *conn)
 		conn->cc_sctp_para.dtls = 0;
 	CHECK_FCT(fd_cnx_handshake(conn, GNUTLS_SERVER, algo, NULL, NULL));
 	if (endpoints_changed)
-		CHECK_FCT(fd_event_send(fd_cnx_target_queue(conn), FDEVP_CNX_EP_CHANGE, 0, NULL));
+		CHECK_FCT(fd_cnx_event_send(conn, FDEVP_CNX_EP_CHANGE, 0, NULL));
 	return 0;
 }
 #endif
