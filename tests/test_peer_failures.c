@@ -86,6 +86,7 @@ static int mock_msg_free(struct msg *msg)
 #define fd_msg_free mock_msg_free
 #include "../libfdcore/p_psm.c"
 #include "../libfdcore/p_expiry.c"
+#include "../libfdcore/peers.c"
 #include "../libfdcore/tcp.c"
 #undef fd_msg_free
 #undef fd_hook_call
