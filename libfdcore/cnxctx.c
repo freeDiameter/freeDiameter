@@ -644,6 +644,21 @@ static int cnx_claim_error_report(struct cnxctx * conn)
 	return claimed;
 }
 
+/* Post the error event without waiting for room: it is sent once per connection, and the
+   queue (bounded for cc_incoming) may be full with nobody reading it. */
+static int cnx_send_error_event(struct cnxctx * conn)
+{
+	struct fd_event * ev;
+	int ret;
+
+	CHECK_MALLOC( ev = malloc(sizeof(struct fd_event)) );
+	ev->code = FDEVP_CNX_ERROR;
+	ev->size = 0;
+	ev->data = NULL;
+	CHECK_FCT_DO( ret = fd_fifo_post_noblock(fd_cnx_target_queue(conn), (void *)&ev), { free(ev); return ret; } );
+	return 0;
+}
+
 /* An error occurred on the socket */
 void fd_cnx_markerror(struct cnxctx * conn)
 {
@@ -659,7 +674,7 @@ void fd_cnx_markerror(struct cnxctx * conn)
 	   if each of them posted an event, they would block on the bounded target queue when nobody is reading it. */
 	if (cnx_claim_error_report(conn)) {
 		TRACE_DEBUG(FULL, "Sending FDEVP_CNX_ERROR event");
-		CHECK_FCT_DO( fd_event_send( fd_cnx_target_queue(conn), FDEVP_CNX_ERROR, 0, NULL), goto fatal);
+		CHECK_FCT_DO( cnx_send_error_event(conn), goto fatal);
 	}
 
 	return;
@@ -2099,6 +2114,10 @@ void fd_cnx_destroy(struct cnxctx * conn)
 	CHECK_PARAMS_DO(conn, return);
 
 	fd_cnx_addstate(conn, CC_STATUS_CLOSING);
+
+	/* Nobody reads cc_incoming anymore: lift its limit, or a receiver thread blocked on a full queue never ends */
+	if (conn->cc_incoming)
+		CHECK_FCT_DO( fd_fifo_set_max(conn->cc_incoming, 0), /* continue */ );
 
 	/* Initiate shutdown of the TLS session(s): call gnutls_bye(WR), then read until error */
 	if (fd_cnx_teststate(conn, CC_STATUS_TLS)) {
