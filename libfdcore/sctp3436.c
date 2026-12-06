@@ -123,7 +123,9 @@ out:
 			CHECK_FCT_DO(fd_event_send(conn->cc_sctp3436_data.array[strid].raw_recv, FDEVP_CNX_ERROR, 0, NULL), goto fatal );
 		}
 	}
-	fd_cnx_markerror(conn);
+	/* The error is not reported here: each decipher thread reports it once it has processed the data queued before
+	   the event above. Reporting it now could make the caller see the error before an orderly close_notify that
+	   is still queued has been processed (and CC_STATUS_EOF set). Handshake failures report the error themselves. */
 	TRACE_DEBUG(FULL, "Thread terminated");
 	return NULL;
 
