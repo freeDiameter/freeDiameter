@@ -630,6 +630,20 @@ int fd_cnx_get_local_eps(struct fd_list * list)
 /*     Use of a connection object     */
 /**************************************/
 
+/* Atomically claim the right to report the error: only one caller gets 1, and never while closing. */
+static int cnx_claim_error_report(struct cnxctx * conn)
+{
+	int claimed = 0;
+	CHECK_POSIX_DO( pthread_mutex_lock(&state_lock), { ASSERT(0); } );
+	if (!(conn->cc_state & (CC_STATUS_CLOSING | CC_STATUS_SIGNALED))) {
+		conn->cc_state |= CC_STATUS_SIGNALED;
+		fd_cnx_update_id(conn);
+		claimed = 1;
+	}
+	CHECK_POSIX_DO( pthread_mutex_unlock(&state_lock), { ASSERT(0); } );
+	return claimed;
+}
+
 /* An error occurred on the socket */
 void fd_cnx_markerror(struct cnxctx * conn)
 {
@@ -641,11 +655,11 @@ void fd_cnx_markerror(struct cnxctx * conn)
 	/* Mark the error */
 	fd_cnx_addstate(conn, CC_STATUS_ERROR);
 
-	/* Report the error if not reported yet, and not closing */
-	if (!fd_cnx_teststate(conn, CC_STATUS_CLOSING | CC_STATUS_SIGNALED ))  {
+	/* Report the error once, if not closing. Several receiver threads (one per SCTP stream) can fail at the same time:
+	   if each of them posted an event, they would block on the bounded target queue when nobody is reading it. */
+	if (cnx_claim_error_report(conn)) {
 		TRACE_DEBUG(FULL, "Sending FDEVP_CNX_ERROR event");
 		CHECK_FCT_DO( fd_event_send( fd_cnx_target_queue(conn), FDEVP_CNX_ERROR, 0, NULL), goto fatal);
-		fd_cnx_addstate(conn, CC_STATUS_SIGNALED);
 	}
 
 	return;
