@@ -81,6 +81,7 @@ SET(TEST_LIST
 	testsess
 	testdisp
 	testcnx
+	test_cnx_move_retry
 	test_tls_policy
 	testloadext
 	testserver
@@ -100,6 +101,7 @@ INCLUDE_DIRECTORIES(${LFDCORE_INCLUDES})
 
 
 SET(testcnx_ADDITIONAL_LIB  ${CLOCK_GETTIME_LIBS})
+SET(test_cnx_move_retry_ADDITIONAL_LIB ${CLOCK_GETTIME_LIBS})
 SET(test_peer_failures_ADDITIONAL_LIB ${CLOCK_GETTIME_LIBS})
 SET(testshutdown_ADDITIONAL_LIB ${CLOCK_GETTIME_LIBS})
 SET(testrouting_recovery_ADDITIONAL_LIB ${CLOCK_GETTIME_LIBS})

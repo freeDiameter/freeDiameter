@@ -23,6 +23,11 @@ Use the generated header from the same build as the libraries.
 changes, applications and extensions linked to an earlier SONAME need
 matching libraries or a rebuild against the new ones.
 
+`fd_fifo_move()` returns `EAGAIN` when producers are blocked on the source
+queue; callers may retry after the producers finish. Invalid queues or
+non-NULL source threshold data still return `EINVAL`. On failure the
+optional location update may already have occurred.
+
 An installed CMake package is available when both the `freeDiameter-common`
 and `freeDiameter-dev` components are installed, along with GnuTLS development
 files and thread support. For example:

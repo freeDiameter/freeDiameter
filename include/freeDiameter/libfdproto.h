@@ -3107,9 +3107,10 @@ int fd_fifo_del ( struct fifo  ** queue );
  *
  * RETURN VALUE:
  *  0		: The items have been moved successfully.
- *  EINVAL 	: A queue is invalid, or oldq has non-NULL threshold data or blocked
- *                producers. In the latter case, *loc_update may already
- *                have been set to newq.
+ *  EINVAL 	: A queue is invalid, or oldq has non-NULL threshold data.
+ *  EAGAIN	: Producers are blocked on oldq; the move can be retried after
+ *                they have finished.
+ *  On error, *loc_update may already have been set to newq.
  */
 int fd_fifo_move ( struct fifo * oldq, struct fifo * newq, struct fifo ** loc_update );
 

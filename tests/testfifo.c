@@ -542,6 +542,24 @@ int main(int argc, char *argv[])
 		/* We're done for this test */
 		CHECK( 0, fd_fifo_del(&queue) );
 	}
+
+	/* Reject invalid queues and self-moves before updating the location. */
+	{
+		struct fifo * queue = NULL;
+		struct fifo * invalid = calloc(1, 1024);
+		struct fifo * location;
+
+		CHECK( 1, invalid != NULL );
+		CHECK( 0, fd_fifo_new(&queue, 0) );
+		location = queue;
+		CHECK( EINVAL, fd_fifo_move(invalid, queue, &location) );
+		CHECK( queue, location );
+		CHECK( EINVAL, fd_fifo_move(queue, invalid, &location) );
+		CHECK( queue, location );
+		CHECK( EINVAL, fd_fifo_move(queue, queue, NULL) );
+		CHECK( 0, fd_fifo_del(&queue) );
+		free(invalid);
+	}
 	
 	/* Test max queue limit */
 	{
@@ -595,11 +613,13 @@ int main(int argc, char *argv[])
 	/* Raising or removing a limit releases producers already waiting on a full queue. */
 	{
 		struct fifo *queue = NULL;
+		struct fifo *target = NULL, *location;
 		struct test_data td;
 		pthread_t thread;
 		int *item, i;
 
 		CHECK(0, fd_fifo_new(&queue, 1));
+		CHECK(0, fd_fifo_new(&target, 0));
 		item = malloc(sizeof(*item));
 		CHECK(1, item != NULL);
 		*item = -1;
@@ -608,6 +628,11 @@ int main(int argc, char *argv[])
 		td.nbr = 1;
 		CHECK(0, pthread_create(&thread, NULL, test_fct2, &td));
 		wait_for_blocked_producer(queue);
+		location = queue;
+		CHECK(EAGAIN, fd_fifo_move(queue, target, &location));
+		CHECK(target, location);
+		CHECK(1, fd_fifo_length(queue));
+		CHECK(0, fd_fifo_length(target));
 		CHECK(0, fd_fifo_set_max(queue, 2));
 		CHECK(0, pthread_join(thread, NULL));
 		CHECK(2, fd_fifo_length(queue));
@@ -618,11 +643,16 @@ int main(int argc, char *argv[])
 		CHECK(0, fd_fifo_set_max(queue, 0));
 		CHECK(0, pthread_join(thread, NULL));
 		CHECK(3, fd_fifo_length(queue));
+		CHECK(0, fd_fifo_move(queue, target, &location));
+		CHECK(0, fd_fifo_length(queue));
+		CHECK(3, fd_fifo_length(target));
 		for (i = 0; i < 3; i++) {
-			CHECK(0, fd_fifo_tryget(queue, &item));
+			CHECK(0, fd_fifo_tryget(target, &item));
+			CHECK(i == 0 ? -1 : 0, *item);
 			free(item);
 		}
 		CHECK(0, fd_fifo_del(&queue));
+		CHECK(0, fd_fifo_del(&target));
 	}
 	
 	/* Delete the messages */

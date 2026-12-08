@@ -18,7 +18,7 @@ unless explicitly enabled.
 | `test_extension_build_tree` | Loads the built `acl_wl` module independently, when enabled, without preloading the freeDiameter libraries. |
 | `testsctp` | SCTP socket operations and message streams; it does no SCTP work when built with `DISABLE_SCTP`. |
 | `testostr` | Octet-string hashing and Diameter identity operations. |
-| `testfifo` | FIFO operations, timeouts, concurrent access, cancellation, thresholds, and queue limits, including waking blocked producers when limits change. |
+| `testfifo` | FIFO operations, timeouts, concurrent access, cancellation, thresholds, and queue limits, including move rejection with blocked producers and waking them when limits change. |
 | `testpeers` | Peer creation, identity lookup, forced-disconnect peer lifetime, and opt-in loopback listener configuration and filtering. |
 | `test_peer_failures` | Injected clock failures in peer timers and expiry updates, expiry-list locking during peer destruction (including a concurrent expiry-thread stress case), TCP socket cleanup after a socket-option failure, and message cleanup when an OPEN state transition fails. It does not establish a connection. |
 | `test_tls_list_failures` | With mocked GnuTLS imports and insertion counts, checks that CA and CRL configuration rejects incomplete or failed trust-list insertion. It does not verify actual certificates or CRLs. |
@@ -28,7 +28,8 @@ unless explicitly enabled.
 | `testmesg_stress` | Repeated message construction, parsing, answer creation, and serialization. |
 | `testsess` | Session identifiers, state, handlers, and timeouts. |
 | `testdisp` | Dispatch handlers, matching, callback ordering, and application support. |
-| `testcnx` | Connection operations including TCP and TLS, plus SCTP where enabled; queued sends on entry to peer shutdown grace and blocked senders during grace, failover, and forced abort. |
+| `testcnx` | Connection operations including TCP and TLS, plus SCTP where enabled; queued sends on entry to peer shutdown grace, blocked senders during grace, failover, and forced abort, and event queue handoff. |
+| `test_cnx_move_retry` | Mocked FIFO moves and monotonic clock exercise retry, permanent errors and the deadline during connection event queue handoff. |
 | `testshutdown` | Caller-selected shutdown deadlines, indefinite waits, invalid timeout rejection, first-request precedence, and watchdog cancellation after successful cleanup. |
 | `testloadext` | Loading built extension libraries and resolving their entry points; it does not execute the entry points. |
 | `testserver` | TCP listener behavior after connection resets, accept-error classification, and peer event queue lifetime during concurrent sends and destruction. |

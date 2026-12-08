@@ -72,6 +72,7 @@ static size_t put_avp(unsigned char * b, uint32_t code, uint8_t flags, int with_
 static struct msg * search_test_msg(const unsigned char * avps, size_t len)
 {
 	struct msg * m = NULL;
+	int ret;
 	size_t total = 20 + len;
 	unsigned char * b = calloc(1, total);
 	CHECK( 1, b ? 1 : 0 );
@@ -81,7 +82,11 @@ static struct msg * search_test_msg(const unsigned char * avps, size_t len)
 	b[5] = 0x01; b[6] = 0x1F; b[7] = 0x65;			/* 73573 */
 	b[8] = 0x00; b[9] = 0x01; b[10] = 0x1F; b[11] = 0x5E;	/* 73566 */
 	memcpy(b + 20, avps, len);
-	CHECK( 0, fd_msg_parse_buffer( &b, total, &m ) );
+	ret = fd_msg_parse_buffer( &b, total, &m );
+	if (ret) {
+		free(b);
+		CHECK( 0, ret );
+	}
 	return m;
 }
 

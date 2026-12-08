@@ -249,53 +249,63 @@ int fd_fifo_del ( struct fifo  ** queue )
 /* Move the content of old into new, and update loc_update atomically. We leave the old queue empty but valid */
 int fd_fifo_move ( struct fifo * old, struct fifo * new, struct fifo ** loc_update )
 {
-#ifndef NDEBUG
-	int loops = 0;
-#endif
+	int ret;
+	int old_locked = 0;
+	int new_locked = 0;
+	int old_invalidated = 0;
+	int wake_new;
 
 	TRACE_ENTRY("%p %p %p", old, new, loc_update);
-	CHECK_PARAMS( CHECK_FIFO( old ) && CHECK_FIFO( new ));
+	/* CID 917987: intentionally check before locking, despite the possible eyec race. */
+	CHECK_PARAMS( CHECK_FIFO( old ) && CHECK_FIFO( new ) && (old != new) );
 
-	CHECK_PARAMS( ! old->data );
-	if (new->high) {
-		TODO("Implement support for thresholds in fd_fifo_move...");
-	}
+	/* Lock the queues */
+	CHECK_POSIX_DO( ret = pthread_mutex_lock( &old->mtx ), goto error );
+	old_locked = 1;
+
+	CHECK_PARAMS_DO( CHECK_FIFO( old ), { ret = EINVAL; goto error; } );
+
+	CHECK_PARAMS_DO( !old->data, { ret = EINVAL; goto error; } );
 
 	/* Update loc_update */
 	if (loc_update)
 		*loc_update = new;
 
-	/* Lock the queues */
-	CHECK_POSIX(  pthread_mutex_lock( &old->mtx )  );
+	if (old->thrs_push) {
+		ret = EAGAIN;
+		goto error;
+	}
 
-	CHECK_PARAMS_DO( (! old->thrs_push), {
-			pthread_mutex_unlock( &old->mtx );
-			return EINVAL;
-		} );
+	CHECK_POSIX_DO( ret = pthread_mutex_lock( &new->mtx ), goto error );
+	new_locked = 1;
 
-	CHECK_POSIX(  pthread_mutex_lock( &new->mtx )  );
+	CHECK_PARAMS_DO( CHECK_FIFO( new ), { ret = EINVAL; goto error; } );
+
+	if (new->high)
+		TODO("Implement support for thresholds in fd_fifo_move...");
 
 	/* Any waiting thread on the old queue returns an error */
 	old->eyec = 0xdead;
+	old_invalidated = 1;
 	while (old->thrs) {
-		CHECK_POSIX(  pthread_mutex_unlock( &old->mtx ));
-		CHECK_POSIX(  pthread_cond_signal( &old->cond_pull )  );
+		CHECK_POSIX_DO( ret = pthread_mutex_unlock( &old->mtx ), goto error );
+		old_locked = 0;
+		CHECK_POSIX_DO( ret = pthread_cond_signal( &old->cond_pull ), goto error );
 		usleep(1000);
 
-		CHECK_POSIX(  pthread_mutex_lock( &old->mtx )  );
-		ASSERT( loops < 20 ); /* detect infinite loops */
+		CHECK_POSIX_DO( ret = pthread_mutex_lock( &old->mtx ), goto error );
+		old_locked = 1;
 	}
 
 	/* Move all data from old to new */
+	wake_new = old->count && (!new->count);
 	fd_list_move_end( &new->list, &old->list );
-	if (old->count && (!new->count)) {
-		CHECK_POSIX(  pthread_cond_signal(&new->cond_pull)  );
-	}
 	new->count += old->count;
 
 	/* Reset old */
 	old->count = 0;
 	old->eyec = FIFO_EYEC;
+	old_invalidated = 0;
 
 	/* Merge the stats in the new queue */
 	new->total_items += old->total_items;
@@ -313,11 +323,35 @@ int fd_fifo_move ( struct fifo * old, struct fifo * new, struct fifo ** loc_upda
 	old->blocking_time.tv_nsec = 0;
 	old->blocking_time.tv_sec = 0;
 
+	if (wake_new) {
+		CHECK_POSIX_DO( ret = pthread_cond_signal(&new->cond_pull), goto error );
+	}
+
 	/* Unlock, we're done */
-	CHECK_POSIX(  pthread_mutex_unlock( &new->mtx )  );
-	CHECK_POSIX(  pthread_mutex_unlock( &old->mtx )  );
+	CHECK_POSIX_DO( ret = pthread_mutex_unlock( &new->mtx ), goto error );
+	new_locked = 0;
+	CHECK_POSIX_DO( ret = pthread_mutex_unlock( &old->mtx ), goto error );
+	old_locked = 0;
 
 	return 0;
+
+error:
+	if (new_locked)
+		CHECK_POSIX_DO( pthread_mutex_unlock( &new->mtx ), { ASSERT(0); } );
+
+	if (old_invalidated && !old_locked) {
+		int lock_ret;
+		CHECK_POSIX_DO( lock_ret = pthread_mutex_lock( &old->mtx ), /* continue */ );
+		if (!lock_ret)
+			old_locked = 1;
+	}
+	if (old_invalidated && old_locked)
+		old->eyec = FIFO_EYEC;
+
+	if (old_locked)
+		CHECK_POSIX_DO( pthread_mutex_unlock( &old->mtx ), { ASSERT(0); } );
+
+	return ret;
 }
 
 /* Get the information on the queue */

@@ -707,6 +707,25 @@ static void *blocked_peer_send_thr(void *arg)
 	return NULL;
 }
 
+struct queued_event_send {
+	struct cnxctx *conn;
+	struct fifo *queue;
+	int ret;
+};
+
+static void *queued_event_send_thr(void *arg)
+{
+	struct queued_event_send *send = arg;
+	send->ret = fd_cnx_event_send_to(send->conn, send->queue, FDEVP_CNX_SHUTDOWN, 0, NULL);
+	return NULL;
+}
+
+static void clear_fifo_threshold_data(struct fifo *queue, void **data)
+{
+	(void)queue;
+	*data = NULL;
+}
+
 static struct msg *peer_test_answer(const uint8_t *buffer, size_t length)
 {
 	struct msg *msg = NULL;
@@ -2505,8 +2524,14 @@ int main(int argc, char *argv[])
 		const gnutls_datum_t *cert_list;
 		unsigned int cert_list_size;
 		struct fifo * myfifo = NULL;
+		struct queued_event_send late_send;
+		char *dump = NULL, *thread_stats;
+		size_t dump_len = 0;
 		struct timespec now;
+		struct timespec deadline, pause = { 0, 10000000 };
 		int ev_code;
+		int pullers, blocked, queued;
+		int i;
 		
 		memset(&cf, 0, sizeof(cf));
 		cf.proto = IPPROTO_TCP;
@@ -2567,14 +2592,75 @@ int main(int argc, char *argv[])
 		CHECK( 1, (str[0] != '\0') ? 1 : 0 );
 		
 		/* fd_cnx_recv_setaltfifo */
-		CHECK( 0, fd_cnx_send(client_side, cer_buf, cer_sz));
 		CHECK( 0, fd_fifo_new(&myfifo, 0) );
-		CHECK( 0, fd_cnx_recv_setaltfifo(server_side, myfifo) );
-		CHECK( 0, clock_gettime(CLOCK_REALTIME, &now) );
+
+		/* Invalid queue state must fail without retrying. */
+		CHECK( 0, fd_fifo_setthrhd(server_side->cc_incoming, &late_send, 2, NULL, 1, clear_fifo_threshold_data) );
+		for (i = 0; i < 2; i++)
+			CHECK( 0, fd_cnx_event_send_to(server_side, server_side->cc_incoming,
+						      FDEVP_CNX_SHUTDOWN, 0, NULL) );
+		CHECK( EINVAL, fd_cnx_recv_setaltfifo(server_side, myfifo) );
+		CHECK( server_side->cc_incoming, fd_cnx_target_queue(server_side) );
+		for (i = 0; i < 2; i++) {
+			CHECK( 0, fd_event_get(server_side->cc_incoming, &ev_code, NULL, (void *)&rcv_buf) );
+			CHECK( FDEVP_CNX_SHUTDOWN, ev_code );
+			CHECK( NULL, rcv_buf );
+		}
+		CHECK( 0, fd_fifo_setthrhd(server_side->cc_incoming, NULL, 65535, NULL, 0, NULL) );
+		CHECK( 0, fd_fifo_set_max(server_side->cc_incoming, 5) );
+
+		/* Queue a real message before the handoff, then fill the remaining slots. */
+		CHECK( 0, fd_cnx_send(client_side, cer_buf, cer_sz) );
+		CHECK( 0, clock_gettime(CLOCK_MONOTONIC, &deadline) );
+		deadline.tv_sec += 5;
 		do {
+			CHECK( 0, fd_fifo_getstats(server_side->cc_incoming, &queued, NULL, NULL, NULL, NULL, NULL, NULL) );
+			if (queued)
+				break;
+			CHECK( 0, clock_gettime(CLOCK_MONOTONIC, &now) );
+			CHECK( 1, TS_IS_INFERIOR(&now, &deadline) );
+			nanosleep(&pause, NULL);
+		} while (1);
+		CHECK( 1, queued );
+		for (i = 0; i < 4; i++)
+			CHECK( 0, fd_cnx_event_send_to(server_side, server_side->cc_incoming,
+						      FDEVP_CNX_SHUTDOWN, 0, NULL) );
+		/* A blocked producer must be able to finish posting to the old queue and be forwarded. */
+		late_send.conn = server_side;
+		late_send.queue = server_side->cc_incoming;
+		late_send.ret = -1;
+		CHECK( 0, pthread_create(&thr, NULL, queued_event_send_thr, &late_send) );
+		CHECK( 0, clock_gettime(CLOCK_MONOTONIC, &deadline) );
+		deadline.tv_sec += 5;
+		do {
+			CHECK( 1, fd_fifo_dump(&dump, &dump_len, NULL, NULL, server_side->cc_incoming, NULL) != NULL );
+			thread_stats = strstr(dump, "threads:");
+			CHECK( 1, thread_stats != NULL );
+			CHECK( 2, sscanf(thread_stats, "threads:%d,%d", &pullers, &blocked) );
+			free(dump);
+			dump = NULL;
+			if (blocked == 1)
+				break;
+			CHECK( 0, clock_gettime(CLOCK_MONOTONIC, &now) );
+			CHECK( 1, TS_IS_INFERIOR(&now, &deadline) );
+			nanosleep(&pause, NULL);
+		} while (1);
+		CHECK( 1, blocked == 1 );
+		CHECK( 0, fd_cnx_recv_setaltfifo(server_side, myfifo) );
+		CHECK( 0, pthread_join(thr, NULL) );
+		CHECK( 0, late_send.ret );
+		CHECK( 0, clock_gettime(CLOCK_REALTIME, &now) );
+		now.tv_sec += 5;
+		CHECK( 0, fd_event_timedget(myfifo, &now, ETIMEDOUT, &ev_code, &rcv_sz, (void *)&rcv_buf) );
+		CHECK( FDEVP_CNX_MSG_RECV, ev_code );
+		CHECK( cer_sz, rcv_sz );
+		CHECK( 0, memcmp(cer_buf, rcv_buf, cer_sz) );
+		free(rcv_buf);
+		for (i = 0; i < 5; i++) {
 			CHECK( 0, fd_event_timedget(myfifo, &now, ETIMEDOUT, &ev_code, NULL, (void *)&rcv_buf) );
-			free(rcv_buf);
-		} while (ev_code != FDEVP_CNX_MSG_RECV);
+			CHECK( FDEVP_CNX_SHUTDOWN, ev_code );
+			CHECK( NULL, rcv_buf );
+		}
 		
 		/* A receiver thread may have picked the previous queue just before the switch: its event must not be lost */
 		CHECK( 0, fd_cnx_event_send_to(server_side, server_side->cc_incoming, FDEVP_CNX_SHUTDOWN, 0, NULL) );

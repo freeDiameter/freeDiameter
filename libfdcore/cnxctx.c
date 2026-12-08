@@ -647,15 +647,43 @@ static int cnx_claim_error_report(struct cnxctx * conn)
 /* Receiver threads pick the target queue, then post to it without holding any lock. If fd_cnx_recv_setaltfifo()
    switches the queue in between, the event lands in the abandoned queue, which nobody reads anymore. After posting
    to the initial queue, check whether the target has changed, and forward what is left in the old queue. */
+static int cnx_move_late_events(struct cnxctx * conn, struct fifo * target, struct fifo ** loc_update)
+{
+	int ret;
+	struct timespec deadline, now;
+
+	ret = fd_fifo_move(conn->cc_incoming, target, loc_update);
+	if (ret != EAGAIN)
+		return ret;
+
+	CHECK_SYS( clock_gettime(CLOCK_MONOTONIC, &deadline) );
+	deadline.tv_sec += 5;
+	do {
+		CHECK_SYS_DO( usleep(10000), { if (__ret__ != EINTR) return __ret__; } );
+		CHECK_SYS( clock_gettime(CLOCK_MONOTONIC, &now) );
+		if (!TS_IS_INFERIOR(&now, &deadline)) {
+			LOG_E("Timed out moving connection events while producers remain blocked");
+			return ETIMEDOUT;
+		}
+		ret = fd_fifo_move(conn->cc_incoming, target, loc_update);
+	} while (ret == EAGAIN);
+
+	return ret;
+}
+
 static void cnx_forward_late_events(struct cnxctx * conn, struct fifo * posted_to)
 {
 	struct fifo * target;
+	int ret;
 
 	if (posted_to != conn->cc_incoming)
 		return; /* The switch is one-way: the alternate queue is final. */
 	target = fd_cnx_target_queue(conn);
 	if (target != posted_to)
-		CHECK_FCT_DO( fd_fifo_move(posted_to, target, NULL), /* continue */ );
+		CHECK_FCT_DO( ret = cnx_move_late_events(conn, target, NULL), {
+			LOG_E("Unable to forward connection events to the alternate queue: %s", strerror(ret));
+			CHECK_FCT_DO(fd_core_shutdown(), );
+		} );
 }
 
 /* Post an event to the given queue of the connection, which must come from fd_cnx_target_queue() */
@@ -2012,13 +2040,16 @@ struct fifo * fd_cnx_target_queue(struct cnxctx * conn)
 /* Set an alternate FIFO list to send FDEVP_CNX_* events to */
 int fd_cnx_recv_setaltfifo(struct cnxctx * conn, struct fifo * alt_fifo)
 {
-	int ret;
+	int ret = 0;
 	TRACE_ENTRY( "%p %p", conn, alt_fifo );
-	CHECK_PARAMS( conn && alt_fifo && conn->cc_incoming );
+	CHECK_PARAMS( conn && alt_fifo && conn->cc_incoming && (alt_fifo != conn->cc_incoming) );
 
 	/* The magic function does it all */
 	CHECK_POSIX_DO( pthread_mutex_lock(&state_lock), { ASSERT(0); } );
-	CHECK_FCT_DO( ret = fd_fifo_move( conn->cc_incoming, alt_fifo, &conn->cc_alt ), );
+	/* No consumer drains cc_incoming after the handoff; let in-flight senders finish so they can be forwarded. */
+	CHECK_FCT_DO( ret = fd_fifo_set_max(conn->cc_incoming, 0), goto out );
+	CHECK_FCT_DO( ret = cnx_move_late_events( conn, alt_fifo, &conn->cc_alt ), goto out );
+out:
 	CHECK_POSIX_DO( pthread_mutex_unlock(&state_lock), { ASSERT(0); } );
 
 	return ret;
