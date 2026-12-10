@@ -590,7 +590,13 @@ static int msg_dispatch(struct msg * msg)
 	}
 	
 	/* Retrieve the session of the message */
-	CHECK_FCT( fd_msg_sess_get(fd_g_config->cnf_dict, msgptr, &sess, NULL) );
+	CHECK_FCT_DO( fd_msg_sess_get(fd_g_config->cnf_dict, msgptr, &sess, NULL), {
+		if (__ret__ != EINVAL)
+			return __ret__;
+		fd_hook_call(HOOK_MESSAGE_DROPPED, msgptr, NULL, "Invalid Session-Id in received message", fd_msg_pmdl_get(msgptr));
+		fd_msg_free(msgptr);
+		return 0;
+	} );
 
 	/* Now, call any callback registered for the message */
 	CHECK_FCT( fd_msg_dispatch ( &msgptr, sess, &action, &ec, &em, &error) );

@@ -30,10 +30,19 @@
 
 static struct msg *held, *held_extra;
 static int calls, decline, scored;
+static int malformed_session_drops;
 static struct fd_rt_out_recovery_hdl *handler;
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t test_cond = PTHREAD_COND_INITIALIZER;
 static int block_callback, callback_entered, release_callback, unregister_started, unregistered;
+
+static void malformed_session_drop_hook(enum fd_hook_type type, struct msg *msg, struct peer_hdr *peer,
+					void *other, struct fd_hook_permsgdata *pmd, void *data)
+{
+	if (type == HOOK_MESSAGE_DROPPED && other &&
+	    !strcmp(other, "Invalid Session-Id in received message"))
+		malformed_session_drops++;
+}
 
 static struct msg *request(void)
 {
@@ -44,6 +53,30 @@ static struct msg *request(void)
 	hdr->msg_flags = CMD_FLAG_REQUEST;
 	hdr->msg_code = 271;
 	hdr->msg_appl = 3;
+	return msg;
+}
+
+static struct msg *malformed_session_request(void)
+{
+	static const uint8_t badsid[] = { 'b', 'a', 'd', '\0', 's', 'i', 'd' };
+	struct dict_object *cmd_model, *sid_model;
+	struct dict_cmd_data cmd_data = {
+		73573, "Malformed-Session-Id-Request", CMD_FLAG_REQUEST, CMD_FLAG_REQUEST
+	};
+	struct msg *msg;
+	struct avp *avp;
+	union avp_value value;
+
+	CHECK(0, fd_dict_new(fd_g_config->cnf_dict, DICT_COMMAND, &cmd_data, NULL, &cmd_model));
+	CHECK(0, fd_msg_new(cmd_model, 0, &msg));
+	CHECK(0, fd_dict_search(fd_g_config->cnf_dict, DICT_AVP, AVP_BY_NAME,
+				"Session-Id", &sid_model, ENOENT));
+	CHECK(0, fd_msg_avp_new(sid_model, 0, &avp));
+	memset(&value, 0, sizeof(value));
+	value.os.data = (uint8_t *)badsid;
+	value.os.len = sizeof(badsid);
+	CHECK(0, fd_msg_avp_setvalue(avp, &value));
+	CHECK(0, fd_msg_avp_add(msg, MSG_BRW_FIRST_CHILD, avp));
 	return msg;
 }
 
@@ -162,6 +195,16 @@ int main(int argc, char **argv)
 	fd_g_config->cnf_diamrlm_len = strlen(fd_g_config->cnf_diamrlm);
 	CHECK(0, fd_msg_init());
 	CHECK(0, fd_queues_init());
+
+	/* A malformed Session-Id is dropped by dispatch without returning a fatal error. */
+	{
+		struct fd_hook_hdl *drop_hook;
+		CHECK(0, fd_hook_register(HOOK_MASK(HOOK_MESSAGE_DROPPED),
+					  malformed_session_drop_hook, NULL, NULL, &drop_hook));
+		CHECK(0, msg_dispatch(malformed_session_request()));
+		CHECK(1, malformed_session_drops);
+		CHECK(0, fd_hook_unregister(drop_hook));
+	}
 
 	/* No opt-in preserves the original error; declining does too. */
 	CHECK(0, msg_rt_out(request()));
