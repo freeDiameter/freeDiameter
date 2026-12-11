@@ -35,6 +35,7 @@ Remove credentials, private keys, and sensitive production data from reports.
 ## What to expect
 
 Maintainers will review reports and aim to provide fixes where appropriate.
-Reporters are responsible for requesting a CVE if desired. Response and fix
-times are not guaranteed. Please coordinate public disclosure with maintainers
-where possible.
+For advisories handled through GitHub Security Advisories, maintainers can
+request a CVE directly, or the reporter can request one, whichever they prefer.
+Response and fix times are not guaranteed. Please coordinate public disclosure
+with maintainers where possible.
