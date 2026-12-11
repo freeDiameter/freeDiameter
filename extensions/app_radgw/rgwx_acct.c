@@ -703,7 +703,9 @@ static int acct_rad_req( struct rgwp_config * cs, struct radius_msg * rad_req, s
 							left = attr->length - 6;
 							vtlv = (struct radius_attr_vendor *)c;
 						
-							while ((left >= 2) && (vtlv->vendor_length <= left)) {
+							while ((left >= sizeof(*vtlv))
+							       && (vtlv->vendor_length >= sizeof(*vtlv))
+							       && (vtlv->vendor_length <= left)) {
 								/* Search our dictionary for corresponding Vendor's AVP */
 								struct dict_avp_request req;
 								struct dict_object * avp_model = NULL;

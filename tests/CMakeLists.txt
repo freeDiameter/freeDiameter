@@ -187,6 +187,26 @@ IF(BUILD_APP_SIP OR ALL_EXTENSIONS)
 	ENDIF()
 ENDIF()
 
+IF(TARGET app_radgw AND TARGET dict_nasreq AND TARGET dict_eap AND (TARGET auth OR TARGET acct))
+	ADD_EXECUTABLE(test_radgw_vsa test_radgw_vsa.c
+		../extensions/app_radgw/radius.c ../extensions/app_radgw/md5.c
+		../extensions/app_radgw/rgw_msg_codes.c ../extensions/app_radgw/rgw_msg_attrtype.c)
+	TARGET_INCLUDE_DIRECTORIES(test_radgw_vsa PRIVATE ../extensions/app_radgw)
+	TARGET_LINK_LIBRARIES(test_radgw_vsa libfdproto libfdcore ${GNUTLS_LIBRARIES} ${GCRYPT_LIBRARY} ${CMAKE_DL_LIBS})
+	SET_TARGET_PROPERTIES(test_radgw_vsa PROPERTIES ENABLE_EXPORTS ON)
+	ADD_DEPENDENCIES(test_radgw_vsa dict_nasreq dict_eap)
+	FOREACH(PLUGIN auth acct)
+		IF(TARGET ${PLUGIN})
+			ADD_DEPENDENCIES(test_radgw_vsa ${PLUGIN})
+			FOREACH(CASE zero zero_known one oversized valid truncated)
+				ADD_TEST(NAME test_radgw_vsa_${PLUGIN}_${CASE}
+					COMMAND test_radgw_vsa $<TARGET_FILE:${PLUGIN}>
+						$<TARGET_FILE:dict_nasreq> $<TARGET_FILE:dict_eap> ${PLUGIN} ${CASE})
+				SET_TESTS_PROPERTIES(test_radgw_vsa_${PLUGIN}_${CASE} PROPERTIES TIMEOUT 10)
+			ENDFOREACH()
+		ENDIF()
+	ENDFOREACH()
+ENDIF()
 
 #############################
 # Compile each test

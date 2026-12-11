@@ -42,6 +42,7 @@ unless explicitly enabled.
 | `test_discovery_config_retry` | Mocked startup discovery checks option propagation, retry backoff and reset, and suppression after BUSY or DO_NOT_WANT_TO_TALK_TO_YOU. It does not exercise DNS or real peers. |
 | `test_rt_discover_config` | Parses discovery-routing realm, peer and option configurations, including invalid and duplicate entries and transport availability. It builds the parser independently of the extension. |
 | `test_rt_discover_recovery` | Mocked discovery and routing recovery checks queued requests, deadlines, retry/backoff, suppression, stop failures, saturation, and shutdown. It does not exercise a live routing exchange. |
+| `test_radgw_vsa_*` | When `app_radgw`, `dict_nasreq`, `dict_eap` and the respective authentication or accounting plugin are enabled, checks Microsoft vendor sub-attribute translation, including malformed lengths, by calling each real plugin with a stubbed RADIUS client. It does not exercise the gateway's network listener, client matching or authenticator checks. |
 
 `testappacct` is separately opt-in and requires a configured PostgreSQL
 database; see [tests/CMakeLists.txt](../tests/CMakeLists.txt) and
