@@ -30,6 +30,7 @@ unless explicitly enabled.
 | `testdisp` | Dispatch handlers, matching, callback ordering, and application support. |
 | `testcnx` | Connection operations including TCP and TLS, plus SCTP where enabled; queued sends on entry to peer shutdown grace, blocked senders during grace, failover, and forced abort, and event queue handoff. |
 | `test_cnx_move_retry` | Mocked FIFO moves and monotonic clock exercise retry, permanent errors and the deadline during connection event queue handoff. |
+| `test_sctp_accept_error` | Injected SCTP status-query failures exercise accepted-child cleanup, logging and immediate or delayed retry over a TCP loopback listener, then checks that the same listener accepts a normal connection; it does not reproduce an SCTP kernel race. Does no SCTP work with `DISABLE_SCTP`. |
 | `testshutdown` | Caller-selected shutdown deadlines, indefinite waits, invalid timeout rejection, first-request precedence, and watchdog cancellation after successful cleanup. |
 | `testloadext` | Loading built extension libraries and resolving their entry points; it does not execute the entry points. |
 | `testserver` | TCP listener behavior after connection resets, accept-error classification, and peer event queue lifetime during concurrent sends and destruction. |

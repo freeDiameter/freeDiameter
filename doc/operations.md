@@ -56,6 +56,11 @@ fallback behavior, record-size limits and per-peer security selection.
 Do not assume DTLS/SCTP was enabled merely because SCTP was built.
 The test PKI in [contrib/PKI](../contrib/README) is not production PKI.
 
+If an accepted SCTP connection's status cannot be queried, it is closed and
+the listener retries. Logs include the peer address and the original error;
+unexpected errors delay the next accept by one second. Repeated errors can
+indicate a platform or resource problem even while the daemon remains running.
+
 ## Discovery
 
 Discovery is opt-in. `DiscoverPeer` starts an explicitly authorized discovery

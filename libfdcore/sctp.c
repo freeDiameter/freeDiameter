@@ -1030,9 +1030,10 @@ int fd_sctp_get_str_info( int sock, uint16_t *in, uint16_t *out, sSS *primary )
 	TRACE_ENTRY("%d %p %p %p", sock, in, out, primary);
 	CHECK_PARAMS( (sock > 0) && in && out );
 	
-	/* Read the association parameters */
+	/* Read the association parameters; callers log failures in their connection context. */
 	memset(&status, 0, sizeof(status));
-	CHECK_SYS(  getsockopt(sock, IPPROTO_SCTP, SCTP_STATUS, &status, &sz) );
+	if (getsockopt(sock, IPPROTO_SCTP, SCTP_STATUS, &status, &sz) < 0)
+		return errno;
 	if (sz != sizeof(status))
 	{
 		TRACE_DEBUG(INFO, "Invalid size of socket option: %d / %zd", sz, sizeof(status));

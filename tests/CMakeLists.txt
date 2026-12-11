@@ -82,6 +82,7 @@ SET(TEST_LIST
 	testdisp
 	testcnx
 	test_cnx_move_retry
+	test_sctp_accept_error
 	test_tls_policy
 	testloadext
 	testserver

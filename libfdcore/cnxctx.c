@@ -280,8 +280,27 @@ struct cnxctx * fd_cnx_serv_accept(struct cnxctx * serv)
 #ifndef DISABLE_SCTP
 	/* SCTP-specific handlings */
 	if (cli->cc_proto == IPPROTO_SCTP) {
+		int ret;
+
 		/* Retrieve the number of streams */
-		CHECK_FCT_DO( fd_sctp_get_str_info( cli->cc_socket, &cli->cc_sctp_para.str_in, &cli->cc_sctp_para.str_out, NULL ), {fd_cnx_destroy(cli); return NULL;} );
+		ret = fd_sctp_get_str_info( cli->cc_socket, &cli->cc_sctp_para.str_in, &cli->cc_sctp_para.str_out, NULL );
+		if (ret) {
+			char peer[sSA_DUMP_STRLEN];
+			int expected = (ret == EINVAL || ret == ENOTCONN || ret == ECONNABORTED ||
+					ret == ECONNRESET || ret == EINTR);
+
+			/* EINVAL can mean that the accepted association has already disappeared. */
+			fd_sa_sdump_numeric(peer, (sSA *)&ss);
+			if (expected)
+				LOG_N("Incoming SCTP connection from %s closed during setup: %s", peer, strerror(ret));
+			else
+				LOG_E("Incoming SCTP connection from %s failed during setup: %s; retrying", peer, strerror(ret));
+			fd_cnx_destroy(cli);
+			if (!expected)
+				sleep(1);
+			errno = ECONNABORTED;
+			return NULL;
+		}
 		if (cli->cc_sctp_para.str_out < cli->cc_sctp_para.str_in)
 			cli->cc_sctp_para.pairs = cli->cc_sctp_para.str_out;
 		else
