@@ -39,3 +39,11 @@ For advisories handled through GitHub Security Advisories, maintainers can
 request a CVE directly, or the reporter can request one, whichever they prefer.
 Response and fix times are not guaranteed. Please coordinate public disclosure
 with maintainers where possible.
+
+## Published advisories
+
+Published security advisories are listed on the
+[GitHub Security Advisories page](https://github.com/freeDiameter/freeDiameter/security/advisories).
+Each advisory states the affected and patched versions, and the notes of each
+[release](https://github.com/freeDiameter/freeDiameter/releases) list the
+advisories fixed in it.
