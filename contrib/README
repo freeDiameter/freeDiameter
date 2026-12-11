@@ -9,7 +9,7 @@ part of the core freeDiameter runtime unless explicitly built or loaded.
   including disposable database fixtures. It requires network access and the
   documented container setup; database fixtures are for tests only.
 - [`debian/`](./debian/): Debian/Ubuntu package definitions. The changelog
-  describes the 2.0.0 release. A scheduled/manual workflow builds, lints,
+  describes the 2.0.1 release. A scheduled/manual workflow builds, lints,
   installs and smoke-tests packages in selected Debian and Ubuntu amd64
   containers. Debian 11 is included for compatibility only because it is
   end-of-life; package rules disable CTest, and database/network applications

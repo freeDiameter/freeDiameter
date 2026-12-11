@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are supported for the latest released version (currently 2.0.0)
+Security fixes are supported for the latest released version (currently 2.0.1)
 and the current development branch (`master`). Older releases are not
 supported; users should upgrade to a supported version.
 

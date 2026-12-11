@@ -1,5 +1,26 @@
-freediameter (2.0.1) UNRELEASED; urgency=low
+freediameter (2.0.1) RELEASED; urgency=low
 
+  * Upgrade notes:
+    - The library API/SONAME version changed from 13 to 15. Applications and
+      extensions linked against the 2.0.0 libraries require a rebuild against
+      the new libraries.
+  * Security and robustness:
+    - Fix a remote shutdown of the daemon: an SCTP association torn down by
+      the peer right after being accepted made the accept loop stop the
+      server and shut down freeDiameter. The connection is now dropped and the
+      listener keeps running.
+    - Fix a stack buffer over-read in the RADIUS gateway authentication
+      plugin when converting a long Error-Reporting-Host or Failed-AVP
+      value to a Reply-Message.
+    - Fix an endless loop and an out-of-bounds read in the RADIUS gateway
+      authentication and accounting plugins, caused by undersized Microsoft
+      Vendor-Specific sub-attributes.
+    - Drop messages with a malformed Session-Id instead of shutting down, fix
+      a race on the peer expiry list, and fix lost or misdirected connection
+      events and error reports when peer queues are switched or full.
+    - Do not return unresolved AVPs from AVP searches, make AVP parse
+      failures persistent, and fix undefined behavior reported by UBSan in
+      dictionary construction and lookup.
   * Prefer TLS 1.3, with TLS/DTLS 1.2 fallback, and warn when explicit
     priorities enable older protocols.
   * Upgrade EAP-TLS for TLS 1.3 and RFC 9190, including certificate
@@ -15,8 +36,16 @@ freediameter (2.0.1) UNRELEASED; urgency=low
     package configuration in freediameter-dev.
   * Add a systemd unit and scheduled Debian/Ubuntu package build, installation,
     smoke-test, and Lintian validation.
+  * Add the AllowLoopbackListenOn option to explicitly use loopback ListenOn
+    addresses, which remain ignored by default.
+  * Make the installed CMake package relocatable, simplify linking external
+    projects against freeDiameter, and fix the install RPATH on macOS.
+  * Thanks to avremy, Yifan Zhang (George727Zhang), Jie Peng (DulceeAr3na),
+    D7EAD and Uvi-12 for their coordinated security reports, and to
+    asucodes, dcbw, a-andre, chenrui333, yremora and TheHackyDog for their
+    contributions and reports related to this release.
 
- -- Sebastien Decugis <sdecugis@freediameter.net>  Thu, 03 Dec 2026 10:33:09 +0100
+ -- Sebastien Decugis <sdecugis@freediameter.net>  Fri, 11 Dec 2026 16:00:00 +0100
 
 freediameter (2.0.0) RELEASED; urgency=low
 
