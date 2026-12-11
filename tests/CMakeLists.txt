@@ -206,6 +206,14 @@ ENDFOREACH( TEST )
 SET_TESTS_PROPERTIES(test_tls_policy PROPERTIES
 	ENVIRONMENT "GNUTLS_SYSTEM_PRIORITY_FILE=/dev/null")
 
+IF(TARGET auth)
+	ADD_EXECUTABLE(test_radgw_auth test_radgw_auth.c
+		../extensions/app_radgw/radius.c ../extensions/app_radgw/md5.c
+		../extensions/app_radgw/rgw_msg_codes.c ../extensions/app_radgw/rgw_msg_attrtype.c)
+	TARGET_LINK_LIBRARIES(test_radgw_auth libfdproto libfdcore ${GNUTLS_LIBRARIES} ${GCRYPT_LIBRARY})
+	ADD_TEST(NAME test_radgw_auth COMMAND test_radgw_auth ${TEST_ARGUMENTS})
+ENDIF()
+
 # Exercise the daemon parser with controlled GnuTLS trust-list insertion results.
 ADD_EXECUTABLE(test_tls_list_failures test_tls_list_failures.c)
 ADD_DEPENDENCIES(test_tls_list_failures libfdcore)

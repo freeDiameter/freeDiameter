@@ -1393,7 +1393,11 @@ static int auth_diam_ans( struct rgwp_config * cs, struct msg ** diam_ans, struc
 				case DIAM_ATTR_ERROR_REPORTING_HOST:
 					{
 						char buf[254];
-						int bsz = snprintf(buf, sizeof(buf), "Error-Reporting-Host: %*s", (int)(ahdr->avp_value->os.len), ahdr->avp_value->os.data);
+						int bsz = snprintf(buf, sizeof(buf), "Error-Reporting-Host: %.*s", (int)(ahdr->avp_value->os.len), ahdr->avp_value->os.data);
+						CHECK_PARAMS( bsz > 0 );
+						/* snprintf returns the length it would have written, not what fits in buf */
+						if ((size_t)bsz >= sizeof(buf))
+							bsz = sizeof(buf) - 1;
 						CONV2RAD_STR(RADIUS_ATTR_REPLY_MESSAGE, (uint8_t *)buf, bsz, 2);
 					}
 					break;
@@ -1417,6 +1421,9 @@ static int auth_diam_ans( struct rgwp_config * cs, struct msg ** diam_ans, struc
 								CHECK_FCT( fd_msg_avp_hdr ( favp, &favp_hdr ) );
 								bsz = snprintf(buf, sizeof(buf), "Failed-AVP: code %u, vendor %u", favp_hdr->avp_code, favp_hdr->avp_vendor);
 							}
+							CHECK_PARAMS( bsz > 0 );
+							if ((size_t)bsz >= sizeof(buf))
+								bsz = sizeof(buf) - 1;
 							CONV2RAD_STR(RADIUS_ATTR_REPLY_MESSAGE, (uint8_t *)buf, bsz, 2);
 						}
 					}
