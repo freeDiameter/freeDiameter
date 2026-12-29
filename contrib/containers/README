@@ -11,6 +11,42 @@ libraries for optional extensions, including a pinned json-schema source
 revision, PostgreSQL and MariaDB. Image creation requires network access to
 Ubuntu and GitHub.
 
+macOS with Docker Desktop
+-------------------------
+
+Docker Desktop can run the Linux containers on macOS. Install Docker Desktop,
+start it once, and confirm that the engine is ready:
+
+  open -a Docker
+  docker info
+
+Docker Desktop is commonly installed with Homebrew:
+
+  brew install --cask docker
+
+The Homebrew Cask may prompt for an administrator password during installation.
+Do not run the `brew` command itself with `sudo`; run it as the regular macOS
+user. Docker Desktop must also be started before running `docker` commands.
+
+From the repository root, build and run the Ubuntu image on macOS by replacing
+the Podman commands below with `docker`:
+
+  docker build -t freediameter-test -f contrib/containers/Containerfile contrib/containers
+  mkdir test.container
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$PWD:/src:ro" -v "$PWD/test.container:/build:rw" \
+    freediameter-test sh -c 'cmake -S /src -B /build -DALL_EXTENSIONS=ON &&
+      cmake --build /build --parallel 2 &&
+      ctest --test-dir /build --output-on-failure'
+
+Docker Desktop runs containers in a Linux VM and exposes macOS directories
+through bind mounts. Host SCTP, netem, privileged network operations and
+debugger-dependent tests may be unavailable or skipped. Check CTest output
+rather than treating a passing subset as the full CI matrix.
+
+Linux with rootful Podman
+-------------------------
+
 From the repository root, build the image with rootful Podman:
 
   sudo -A podman build -t freediameter-test -f contrib/containers/Containerfile contrib/containers
@@ -33,6 +69,13 @@ Use a fresh build directory and run the database helper as container root:
 
   mkdir test.container-databases
   sudo -A podman run --rm \
+    -v "$PWD:/src:ro" -v "$PWD/test.container-databases:/build:rw" \
+    freediameter-test run-database-tests "$(id -u)" "$(id -g)"
+
+Docker Desktop on macOS does not need `sudo -A` for the database run:
+
+  mkdir test.container-databases
+  docker run --rm \
     -v "$PWD:/src:ro" -v "$PWD/test.container-databases:/build:rw" \
     freediameter-test run-database-tests "$(id -u)" "$(id -g)"
 
@@ -59,7 +102,7 @@ identity-mismatch rejection for multimedia authentication. It checks answer
 fields and the server-assignment database update; it does not cover every
 SIP command or authentication path.
 
-The full CTest and multi-peer runs need Podman's default bridge network:
+The full CTest and multi-peer runs need the container runtime's default bridge network:
 daemon scenarios need a non-loopback local address. No ports are published by
 these commands, but the bridge normally permits outbound network access.
 
