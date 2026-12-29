@@ -1,0 +1,8 @@
+FILE(READ "${SOURCE_DIR}/libfdproto/messages.c" messages)
+STRING(FIND "${messages}" "&& (avp->avp_public.avp_vendor == 0) )" vulnerable_lookup)
+STRING(FIND "${messages}" "ASSERT( avp->avp_public.avp_value );" vulnerable_assert)
+IF(NOT vulnerable_lookup EQUAL -1 AND NOT vulnerable_assert EQUAL -1)
+	MESSAGE(FATAL_ERROR "FAIL: Session-Id lookup matches Vendor-Id 0 AVPs and asserts on missing value")
+ELSE()
+	MESSAGE(STATUS "PASS: Session-Id lookup and missing-value handling are safe")
+ENDIF()
