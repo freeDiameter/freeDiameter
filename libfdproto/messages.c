@@ -1541,7 +1541,7 @@ int fd_msg_sess_get(struct dictionary * dict, struct msg * msg, struct session *
 	CHECK_FCT(  fd_msg_browse(msg, MSG_BRW_FIRST_CHILD, &avp, NULL)  );
 	while (avp) {
 		if ( (avp->avp_public.avp_code   == AC_SESSION_ID)
-		  && (avp->avp_public.avp_vendor == 0) )
+		  && (! (avp->avp_public.avp_flags & AVP_FLAG_VENDOR)) )
 			break;
 		
 		/* Otherwise move to next AVP in the message */
@@ -1558,7 +1558,11 @@ int fd_msg_sess_get(struct dictionary * dict, struct msg * msg, struct session *
 		CHECK_FCT( fd_msg_parse_dict ( avp, dict, NULL ) );
 	}
 	
-	ASSERT( avp->avp_public.avp_value );
+	if (!avp->avp_public.avp_value) {
+		TRACE_DEBUG(INFO, "Session-Id AVP could not be parsed");
+		*session = NULL;
+		return EINVAL;
+	}
 	
 	/* Resolve the session and we are done */
 	if (avp->avp_public.avp_value->os.len > 0) {
