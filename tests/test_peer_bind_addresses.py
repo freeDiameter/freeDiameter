@@ -246,24 +246,40 @@ def test_tcp_ipv6_loopback_listener(directory):
             raise
         print("Skipping IPv6 loopback listener: %s" % error, file=sys.stderr)
         return
-    peer = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-    peer.bind(("::1", 0))
-    peer.listen(1)
+    peer_listener = None
+    peer_config = ""
+    try:
+        socket.getaddrinfo("::1", None, socket.AF_UNSPEC, 0, 0,
+                           socket.AI_ADDRCONFIG | socket.AI_NUMERICHOST)
+    except socket.gaierror as error:
+        if error.errno != socket.EAI_ADDRFAMILY:
+            raise
+        print("Skipping outgoing IPv6 loopback peer check: %s" % error, file=sys.stderr)
+    else:
+        peer_listener = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        peer_listener.bind(("::1", 0))
+        peer_listener.listen(1)
+        peer_config = (
+            'ConnectPeer = "bind-server.localdomain" { No_TLS; No_SCTP; '
+            'ConnectTo = "::1"; Port = %d; TcTimer = 1; };\n'
+            % peer_listener.getsockname()[1]
+        )
+
     config = ('Identity = "listener-test.localdomain";\n'
               'Realm = "localdomain";\n'
               'Port = %d;\nSecPort = 0;\nNo_IP;\nNo_SCTP;\n'
               'AllowLoopbackListenOn;\nListenOn = "::1";\n'
-              'ConnectPeer = "bind-server.localdomain" { No_TLS; No_SCTP; '
-              'ConnectTo = "::1"; Port = %d; TcTimer = 1; };\n'
-              % (port, peer.getsockname()[1]))
+              '%s'
+              % (port, peer_config))
     process, log, log_path = start_daemon(config, directory)
     try:
-        peer.settimeout(15)
-        connection, _ = peer.accept()
-        try:
-            check_cer_address(connection, b"\x00\x02" + socket.inet_pton(socket.AF_INET6, "::1"))
-        finally:
-            connection.close()
+        if peer_listener is not None:
+            peer_listener.settimeout(15)
+            connection, _ = peer_listener.accept()
+            try:
+                check_cer_address(connection, b"\x00\x02" + socket.inet_pton(socket.AF_INET6, "::1"))
+            finally:
+                connection.close()
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if process.poll() is not None:
@@ -280,7 +296,8 @@ def test_tcp_ipv6_loopback_listener(directory):
                              log_path.read_text(errors="replace"))
     finally:
         terminate(process, log)
-        peer.close()
+        if peer_listener is not None:
+            peer_listener.close()
 
 
 def wait_for_sctp_accept(listener, process, log_path):

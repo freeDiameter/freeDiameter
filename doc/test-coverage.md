@@ -149,7 +149,9 @@ flags because it lacks the minimum-version API.
 
 `test_peer_bind_addresses` also checks an opt-in IPv4 loopback-only listener,
 its CER Host-IP-Address, and the absence of a non-loopback listener. It checks
-an IPv6 loopback listener and its CER when IPv6 loopback is available.
+an IPv6 loopback listener and, when the system resolver accepts numeric `::1`
+with `AI_ADDRCONFIG`, its outgoing CER Host-IP-Address. If not, only that
+outgoing-peer check is skipped; the IPv6 listener checks still run.
 When SCTP and libsctp are available, it also checks the SCTP listener's
 association addresses and the absence of a non-loopback listener.
 
