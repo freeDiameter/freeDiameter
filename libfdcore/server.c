@@ -311,6 +311,9 @@ next_client:
 			snprintf(buf, sizeof(buf), "Error parsing CER from '%s', connection aborted.", fd_cnx_getid(c));
 			fd_hook_call(HOOK_PEER_CONNECT_FAILED, NULL, NULL, buf, NULL);
 			
+			if (pei.pei_avp_free && pei.pei_avp)
+				CHECK_FCT_DO( fd_msg_free(pei.pei_avp), /* continue */ );
+
 			goto cleanup;
 		} );
 	
