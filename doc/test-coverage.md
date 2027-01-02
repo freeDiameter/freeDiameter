@@ -27,6 +27,7 @@ unless explicitly enabled.
 | `testmesg` | Message and AVP construction, serialization, parsing, dictionary and rule validation, and answers. |
 | `testmesg_stress` | Repeated message construction, parsing, answer creation, and serialization. |
 | `test_radgw_auth` | When the RADIUS gateway `auth` plugin is built: converts Diameter error answers through the real plugin code, checking that long, empty and NUL-containing Error-Reporting-Host values and long Failed-AVP names are bounded to a 253-byte Reply-Message and that attribute-add failures are returned. It is most useful in an AddressSanitizer build; it does not use RADIUS sockets. |
+| `test_radgw_integration` | When `app_radgw`, its `auth` and `acct` plugins, `dict_nasreq`, `dict_eap` and Python are available: starts two real freeDiameterd instances, checks unknown RADIUS sources are dropped, verifies Access-Request/AA-Request and Access-Accept translation, and exercises Accounting-Start/ACR/Accounting-Response translation through the accounting listener. It does not require external RADIUS or Diameter services. |
 | `testsess` | Session identifiers, state, handlers, and timeouts. |
 | `testdisp` | Dispatch handlers, matching, callback ordering, and application support. |
 | `testcnx` | Connection operations including TCP and TLS, plus SCTP where enabled; queued sends on entry to peer shutdown grace, blocked senders during grace, failover, and forced abort, and event queue handoff. |

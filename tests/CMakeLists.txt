@@ -234,6 +234,34 @@ IF(TARGET auth)
 	ADD_TEST(NAME test_radgw_auth COMMAND test_radgw_auth ${TEST_ARGUMENTS})
 ENDIF()
 
+IF(TARGET app_radgw AND TARGET auth AND TARGET acct AND TARGET dict_nasreq
+		AND TARGET dict_eap)
+	IF(CMAKE_VERSION VERSION_LESS 3.12)
+		FIND_PACKAGE(PythonInterp 3.6 QUIET)
+		SET(RADGW_INTEGRATION_TEST_PYTHON ${PYTHON_EXECUTABLE})
+	ELSE()
+		FIND_PACKAGE(Python3 3.6 QUIET COMPONENTS Interpreter)
+		SET(RADGW_INTEGRATION_TEST_PYTHON ${Python3_EXECUTABLE})
+	ENDIF()
+	IF(RADGW_INTEGRATION_TEST_PYTHON)
+		ADD_LIBRARY(test_radgw_diam_server MODULE test_radgw_diam_server.c)
+		SET_TARGET_PROPERTIES(test_radgw_diam_server PROPERTIES PREFIX "" SUFFIX ".fdx")
+		TARGET_LINK_LIBRARIES(test_radgw_diam_server libfdproto libfdcore)
+		ADD_DEPENDENCIES(test_radgw_diam_server freeDiameterd app_radgw auth acct
+			dict_nasreq dict_eap)
+		ADD_TEST(NAME test_radgw_integration
+			COMMAND ${RADGW_INTEGRATION_TEST_PYTHON} -B
+				${CMAKE_CURRENT_SOURCE_DIR}/test_radgw_integration.py
+				$<TARGET_FILE:freeDiameterd> $<TARGET_FILE:app_radgw>
+				$<TARGET_FILE:auth> $<TARGET_FILE:acct>
+				$<TARGET_FILE:dict_nasreq>
+				$<TARGET_FILE:dict_eap>
+				$<TARGET_FILE:test_radgw_diam_server>)
+		SET_TESTS_PROPERTIES(test_radgw_integration PROPERTIES
+			TIMEOUT 120 LABELS "radius-gateway")
+	ENDIF()
+ENDIF()
+
 # Exercise the daemon parser with controlled GnuTLS trust-list insertion results.
 ADD_EXECUTABLE(test_tls_list_failures test_tls_list_failures.c)
 ADD_DEPENDENCIES(test_tls_list_failures libfdcore)
